@@ -1,0 +1,605 @@
+import os
+from datetime import datetime, timezone
+from io import BytesIO
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+from fastapi.responses import StreamingResponse
+
+from reportlab.lib import colors
+from reportlab.lib.enums import TA_CENTER
+from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import (
+    SimpleDocTemplate,
+    Paragraph,
+    Spacer,
+    Table,
+    TableStyle,
+)
+from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import select, func
+from sqlalchemy.orm import Session
+from app.database import Base, engine, get_db
+from app.models import User, Airport, Airline, Aircraft, Flight, Passenger, Ticket, BoardingPass, Baggage, Inspection, Claim, FlightStatusHistory, AuditLog, Gate, Terminal
+from app.schemas import LoginInput, UserCreate, PassengerCreate, FlightCreate, CheckInInput, BaggageCreate, InspectionCreate, ClaimCreate
+from app.security import hash_password, verify_password, create_access_token, get_current_user, require_roles, ROLES
+from app.audit import record
+from app.config import settings
+
+Base.metadata.create_all(bind=engine)
+app = FastAPI(title="Airport Management System", version="1.0.0", description="Система управления деятельностью аэропорта")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[settings.cors_origin.rstrip("/")] if settings.cors_origin else [],
+    allow_methods=["GET", "POST", "PATCH"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "airport-api"}
+
+@app.post("/auth/login")
+def login(data: LoginInput, db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.login == data.login))
+    if not user or not verify_password(data.password, user.password_hash) or not user.is_active:
+        raise HTTPException(status_code=401, detail="Неверный логин или пароль")
+    return {"access_token": create_access_token(user), "token_type": "bearer", "role": user.role, "login": user.login}
+
+@app.get("/auth/me")
+def me(user: User = Depends(get_current_user)):
+    return {"id": user.id, "login": user.login, "role": user.role}
+
+@app.get("/flights")
+def public_flights(db: Session = Depends(get_db), q: str | None = None, status_filter: str | None = None):
+    stmt = select(Flight).order_by(Flight.scheduled_departure)
+    if q:
+        stmt = stmt.where((Flight.flight_no.ilike(f"%{q}%")) | (Flight.destination.ilike(f"%{q}%")))
+    if status_filter:
+        stmt = stmt.where(Flight.status == status_filter)
+    rows = db.scalars(stmt).all()
+    return [{"id": f.id, "flight_no": f.flight_no, "origin": f.origin, "destination": f.destination,
+             "departure": f.scheduled_departure.isoformat(), "arrival": f.scheduled_arrival.isoformat(), "status": f.status} for f in rows]
+# ============================================================
+# СПРАВОЧНИКИ ДЛЯ СОЗДАНИЯ РЕЙСОВ
+# ============================================================
+
+@app.get("/airlines")
+def list_airlines(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("DISPATCHER", "DB_ADMIN"))
+):
+    airlines = db.scalars(
+        select(Airline).order_by(Airline.name)
+    ).all()
+
+    return [
+        {
+            "id": a.id,
+            "iata_code": a.iata_code,
+            "name": a.name
+        }
+        for a in airlines
+    ]
+
+
+@app.get("/airports")
+def list_airports(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("DISPATCHER", "DB_ADMIN"))
+):
+    airports = db.scalars(
+        select(Airport).order_by(Airport.city)
+    ).all()
+
+    return [
+        {
+            "id": a.id,
+            "iata_code": a.iata_code,
+            "name": a.name,
+            "city": a.city,
+            "timezone": a.timezone
+        }
+        for a in airports
+    ]
+
+
+@app.get("/aircraft")
+def list_aircraft(
+    airline_id: int | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("DISPATCHER", "DB_ADMIN"))
+):
+    stmt = select(Aircraft).order_by(Aircraft.model)
+
+    if airline_id is not None:
+        stmt = stmt.where(Aircraft.airline_id == airline_id)
+
+    aircraft = db.scalars(stmt).all()
+
+    return [
+        {
+            "id": a.id,
+            "airline_id": a.airline_id,
+            "registration_no": a.registration_no,
+            "model": a.model,
+            "seat_capacity": a.seat_capacity
+        }
+        for a in aircraft
+    ]
+
+@app.post("/flights", status_code=201)
+def create_flight(
+    data: FlightCreate,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("DISPATCHER", "DB_ADMIN"))
+):
+    # Проверяем аэропорты
+    if data.departure_airport_id == data.arrival_airport_id:
+        raise HTTPException(
+            status_code=422,
+            detail="Аэропорты вылета и прибытия должны различаться"
+        )
+
+    departure_airport = db.get(
+        Airport,
+        data.departure_airport_id
+    )
+
+    arrival_airport = db.get(
+        Airport,
+        data.arrival_airport_id
+    )
+
+    if not departure_airport:
+        raise HTTPException(404, "Аэропорт вылета не найден")
+
+    if not arrival_airport:
+        raise HTTPException(404, "Аэропорт прибытия не найден")
+
+    # Проверяем авиакомпанию
+    airline = db.get(Airline, data.airline_id)
+
+    if not airline:
+        raise HTTPException(404, "Авиакомпания не найдена")
+
+    # Проверяем самолёт
+    aircraft = db.get(Aircraft, data.aircraft_id)
+
+    if not aircraft:
+        raise HTTPException(404, "Самолёт не найден")
+
+    # Проверяем принадлежность самолёта авиакомпании
+    if aircraft.airline_id != airline.id:
+        raise HTTPException(
+            422,
+            detail="Выбранный самолёт не принадлежит этой авиакомпании"
+        )
+
+    # Проверяем время
+    if data.scheduled_arrival <= data.scheduled_departure:
+        raise HTTPException(
+            422,
+            detail="Прибытие должно быть позже вылета"
+        )
+
+    flight = Flight(**data.model_dump())
+
+    db.add(flight)
+    db.flush()
+
+    record(
+        db,
+        user.id,
+        "CREATE",
+        "flight",
+        flight.id
+    )
+
+    db.commit()
+    db.refresh(flight)
+
+    return {
+        "id": flight.id,
+        "flight_no": flight.flight_no,
+        "status": flight.status
+    }
+
+@app.patch("/flights/{flight_id}/status")
+def update_flight_status(flight_id: int, new_status: str, db: Session = Depends(get_db), user: User = Depends(require_roles("DISPATCHER", "DB_ADMIN"))):
+    allowed = {"PLANNED", "CHECKIN_OPEN", "BOARDING", "DEPARTED", "ARRIVED", "COMPLETED", "DELAYED", "CANCELLED"}
+    if new_status not in allowed:
+        raise HTTPException(422, "Недопустимый статус рейса")
+    flight = db.get(Flight, flight_id)
+    if not flight: raise HTTPException(404, "Рейс не найден")
+    old = flight.status; flight.status = new_status
+    db.add(FlightStatusHistory(flight_id=flight.id, changed_by_user_id=user.id, old_status=old, new_status=new_status))
+    record(db, user.id, "UPDATE_STATUS", "flight", flight.id, f"{old}->{new_status}")
+    db.commit()
+    return {"id": flight.id, "old_status": old, "new_status": new_status}
+
+@app.get("/passengers")
+def list_passengers(db: Session = Depends(get_db), user: User = Depends(require_roles("DISPATCHER", "CHECKIN_AGENT", "SECURITY_INSPECTOR", "DB_ADMIN"))):
+    return [{"id": p.id, "full_name": p.full_name, "passport_no": p.passport_no, "email": p.email, "phone": p.phone} for p in db.scalars(select(Passenger).order_by(Passenger.full_name)).all()]
+
+@app.post("/passengers", status_code=201)
+def create_passenger(data: PassengerCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
+    if db.scalar(select(Passenger).where(Passenger.passport_no == data.passport_no)):
+        raise HTTPException(409, "Пассажир с таким паспортом уже существует")
+    p = Passenger(**data.model_dump()); db.add(p); db.flush()
+    record(db, user.id, "CREATE", "passenger", p.id); db.commit(); db.refresh(p)
+    return {"id": p.id, "full_name": p.full_name}
+
+@app.get("/tickets")
+def list_tickets(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
+    return [{"id": t.id, "ticket_no": t.ticket_no, "passenger_id": t.passenger_id, "flight_id": t.flight_id, "seat_no": t.seat_no, "status": t.booking_status} for t in db.scalars(select(Ticket)).all()]
+
+@app.post("/check-in")
+def check_in(data: CheckInInput, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
+    ticket = db.get(Ticket, data.ticket_id)
+    if not ticket: raise HTTPException(404, "Билет не найден")
+    if ticket.booking_status != "BOOKED": raise HTTPException(409, "Билет уже обработан")
+    if db.scalar(select(Ticket).where(Ticket.flight_id == ticket.flight_id, Ticket.seat_no == data.seat_no, Ticket.id != ticket.id)):
+        raise HTTPException(409, "Место уже занято")
+    ticket.seat_no = data.seat_no; ticket.booking_status = "CHECKED_IN"
+    bp = BoardingPass(ticket_id=ticket.id, pass_code=f"BP-{ticket.id}-{int(datetime.now().timestamp())}")
+    db.add(bp); record(db, user.id, "CHECK_IN", "ticket", ticket.id)
+    db.commit(); db.refresh(bp)
+    return {"ticket_id": ticket.id, "boarding_pass_code": bp.pass_code, "seat_no": ticket.seat_no}
+
+@app.post("/baggage", status_code=201)
+def add_baggage(data: BaggageCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
+    if not db.get(Ticket, data.ticket_id): raise HTTPException(404, "Билет не найден")
+    if db.scalar(select(Baggage).where(Baggage.tag_no == data.tag_no)): raise HTTPException(409, "Бирка уже используется")
+    b = Baggage(**data.model_dump()); db.add(b); db.flush()
+    record(db, user.id, "CREATE", "baggage", b.id); db.commit()
+    return {"id": b.id, "tag_no": b.tag_no, "status": b.status}
+
+@app.get("/baggage")
+def list_baggage(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
+    stmt = select(Baggage)
+    if user.role == "PASSENGER":
+        stmt = stmt.join(Ticket, Baggage.ticket_id == Ticket.id).where(Ticket.passenger_id == user.id)
+    return [{"id": b.id, "ticket_id": b.ticket_id, "tag_no": b.tag_no, "weight_kg": float(b.weight_kg), "status": b.status} for b in db.scalars(stmt).all()]
+
+@app.post("/inspections", status_code=201)
+def create_inspection(data: InspectionCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("SECURITY_INSPECTOR", "DB_ADMIN"))):
+    if data.result not in {"PASSED", "REJECTED", "SECONDARY_CHECK"}:
+        raise HTTPException(422, "Недопустимый результат досмотра")
+    inspection = Inspection(**data.model_dump(), inspector_user_id=user.id)
+    db.add(inspection); db.flush(); record(db, user.id, "INSPECTION", "passenger", data.passenger_id)
+    db.commit(); db.refresh(inspection)
+    return {"id": inspection.id, "result": inspection.result}
+
+@app.get("/inspections")
+def list_inspections(db: Session = Depends(get_db), user: User = Depends(require_roles("SECURITY_INSPECTOR", "DB_ADMIN"))):
+    return [{"id": i.id, "passenger_id": i.passenger_id, "flight_id": i.flight_id, "result": i.result, "checked_at": i.checked_at.isoformat()} for i in db.scalars(select(Inspection)).all()]
+
+@app.post("/claims", status_code=201)
+def create_claim(data: ClaimCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
+    if data.claim_type not in {"LOST", "DAMAGED", "DELAYED"}: raise HTTPException(422, "Недопустимый тип претензии")
+    if not db.get(Baggage, data.baggage_id): raise HTTPException(404, "Багаж не найден")
+    claim = Claim(**data.model_dump()); db.add(claim); db.flush()
+    record(db, user.id, "CREATE_CLAIM", "claim", claim.id); db.commit()
+    return {"id": claim.id, "status": claim.status}
+
+@app.get("/claims")
+def list_claims(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
+    stmt = select(Claim)
+    if user.role == "PASSENGER":
+        stmt = stmt.join(Baggage, Claim.baggage_id == Baggage.id).join(Ticket, Baggage.ticket_id == Ticket.id).where(Ticket.passenger_id == user.id)
+    return [{"id": c.id, "baggage_id": c.baggage_id, "type": c.claim_type, "description": c.description, "status": c.status, "compensation": float(c.compensation)} for c in db.scalars(stmt).all()]
+
+@app.patch("/claims/{claim_id}")
+def update_claim(claim_id: int, new_status: str, compensation: float = 0, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
+    if new_status not in {"REVIEW", "APPROVED", "REJECTED", "PAID"} or compensation < 0: raise HTTPException(422, "Некорректные параметры претензии")
+    c = db.get(Claim, claim_id)
+    if not c: raise HTTPException(404, "Претензия не найдена")
+    c.status = new_status; c.compensation = compensation
+    record(db, user.id, "UPDATE_CLAIM", "claim", c.id); db.commit()
+    return {"id": c.id, "status": c.status, "compensation": float(c.compensation)}
+
+@app.get("/reports/summary")
+def report_summary(db: Session = Depends(get_db), user: User = Depends(require_roles("DISPATCHER", "CHECKIN_AGENT", "SECURITY_INSPECTOR", "DB_ADMIN"))):
+    return {"flights": db.scalar(select(func.count()).select_from(Flight)) or 0,
+            "passengers": db.scalar(select(func.count()).select_from(Passenger)) or 0,
+            "baggage": db.scalar(select(func.count()).select_from(Baggage)) or 0,
+            "claims": db.scalar(select(func.count()).select_from(Claim)) or 0}
+
+@app.get("/reports/pdf")
+def download_report_pdf(
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles(
+        "DISPATCHER",
+        "CHECKIN_AGENT",
+        "SECURITY_INSPECTOR",
+        "DB_ADMIN"
+    ))
+):
+    if "AirportReport" not in pdfmetrics.getRegisteredFontNames():
+        font_paths = [
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
+        ]
+        font_path = next((path for path in font_paths if path.is_file()), None)
+        if font_path is None:
+            raise HTTPException(500, "Не найден кириллический шрифт для отчёта")
+        pdfmetrics.registerFont(TTFont("AirportReport", str(font_path)))
+
+    flight_status_labels = {
+        "PLANNED": "По расписанию",
+        "CHECKIN_OPEN": "Регистрация",
+        "BOARDING": "Посадка",
+        "DEPARTED": "Вылетел",
+        "ARRIVED": "Прибыл",
+        "COMPLETED": "Завершён",
+        "DELAYED": "Задержан",
+        "CANCELLED": "Отменён",
+    }
+
+    # Получаем общую статистику
+    stats = {
+        "Рейсы": db.scalar(
+            select(func.count()).select_from(Flight)
+        ) or 0,
+
+        "Пассажиры": db.scalar(
+            select(func.count()).select_from(Passenger)
+        ) or 0,
+
+        "Багаж": db.scalar(
+            select(func.count()).select_from(Baggage)
+        ) or 0,
+
+        "Претензии": db.scalar(
+            select(func.count()).select_from(Claim)
+        ) or 0,
+
+        "Авиакомпании": db.scalar(
+            select(func.count()).select_from(Airline)
+        ) or 0,
+
+        "Самолёты": db.scalar(
+            select(func.count()).select_from(Aircraft)
+        ) or 0,
+    }
+
+    # Получаем количество рейсов по статусам
+    status_rows = db.execute(
+        select(Flight.status, func.count())
+        .group_by(Flight.status)
+        .order_by(Flight.status)
+    ).all()
+
+    # Получаем список рейсов
+    flights = db.scalars(
+        select(Flight).order_by(Flight.scheduled_departure)
+    ).all()
+
+    buffer = BytesIO()
+
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=landscape(A4),
+        rightMargin=15 * mm,
+        leftMargin=15 * mm,
+        topMargin=15 * mm,
+        bottomMargin=15 * mm,
+    )
+
+    styles = getSampleStyleSheet()
+
+    title_style = ParagraphStyle(
+        "RussianTitle",
+        parent=styles["Title"],
+        fontName="AirportReport",
+        fontSize=18,
+        alignment=TA_CENTER,
+        spaceAfter=12,
+        textColor=colors.HexColor("#122641"),
+    )
+
+    normal_style = ParagraphStyle(
+        "RussianNormal",
+        parent=styles["Normal"],
+        fontName="AirportReport",
+        fontSize=9,
+        leading=13,
+    )
+
+    heading_style = ParagraphStyle(
+        "RussianHeading",
+        parent=styles["Heading2"],
+        fontName="AirportReport",
+        textColor=colors.HexColor("#122641"),
+        keepWithNext=True,
+    )
+
+    cell_style = ParagraphStyle(
+        "RussianCell",
+        parent=normal_style,
+        fontSize=7,
+        leading=9,
+    )
+
+    elements = []
+
+    elements.append(
+        Paragraph("ОТЧЁТ О РАБОТЕ АЭРОПОРТА", title_style)
+    )
+
+    generated_at = datetime.now(timezone.utc).astimezone()
+
+    elements.append(
+        Paragraph(
+            f"Дата формирования: "
+            f"{generated_at.strftime('%d.%m.%Y %H:%M')}",
+            normal_style
+        )
+    )
+
+    elements.append(Spacer(1, 8 * mm))
+
+    # Общая статистика
+    stats_heading = Paragraph("1. Общая статистика", heading_style)
+
+    stats_data = [["Показатель", "Количество"]]
+
+    for name, value in stats.items():
+        stats_data.append([name, str(value)])
+
+    stats_table = Table(
+        stats_data,
+        colWidths=[77 * mm, 45 * mm],
+        repeatRows=1,
+        hAlign="LEFT",
+    )
+
+    stats_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, -1), "AirportReport"),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#26364a")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#eef4fa")]),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.5, colors.HexColor("#cfdeed")),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+
+    status_heading = Paragraph("2. Рейсы по статусам", heading_style)
+
+    status_data = [["Статус", "Количество"]]
+
+    for flight_status, count in status_rows:
+        status_data.append([flight_status_labels.get(flight_status, flight_status), str(count)])
+
+    if not status_rows:
+        status_data.append(["Нет данных", "0"])
+
+    status_table = Table(
+        status_data, colWidths=[77 * mm, 45 * mm], repeatRows=1, hAlign="LEFT"
+    )
+
+    status_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, -1), "AirportReport"),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#26364a")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#eef4fa")]),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.5, colors.HexColor("#cfdeed")),
+        ("TOPPADDING", (0, 0), (-1, -1), 6),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+    ]))
+
+    elements.append(Table(
+        [[[stats_heading, stats_table], [status_heading, status_table]]],
+        colWidths=[126 * mm, 126 * mm],
+        hAlign="LEFT",
+        style=[
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ],
+    ))
+    elements.append(Spacer(1, 6 * mm))
+
+    # Список рейсов
+    elements.append(
+        Paragraph("3. Список рейсов", heading_style)
+    )
+
+    flight_data = [[
+        "№",
+        "Рейс",
+        "Направление",
+        "Вылет",
+        "Прибытие",
+        "Статус"
+    ]]
+
+    for flight in flights:
+        departure = flight.scheduled_departure
+        arrival = flight.scheduled_arrival
+
+        flight_data.append([
+            str(flight.id),
+            Paragraph(escape(flight.flight_no or ""), cell_style),
+            Paragraph(
+                escape(
+                    f"{flight.origin or ''} → "
+                    f"{flight.destination or ''}"
+                ),
+                cell_style
+            ),
+            departure.strftime("%d.%m.%Y %H:%M"),
+            arrival.strftime("%d.%m.%Y %H:%M"),
+            Paragraph(escape(flight_status_labels.get(flight.status, flight.status or "")), cell_style),
+        ])
+
+    if not flights:
+        flight_data.append(["—", "Нет рейсов", "—", "—", "—", "—"])
+
+    flight_table = Table(
+        flight_data,
+        colWidths=[
+            15 * mm,
+            25 * mm,
+            80 * mm,
+            42 * mm,
+            42 * mm,
+            49 * mm,
+        ],
+        repeatRows=1,
+        hAlign="LEFT",
+    )
+
+    flight_table.setStyle(TableStyle([
+        ("FONTNAME", (0, 0), (-1, -1), "AirportReport"),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#26364a")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#eef4fa")]),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.5, colors.HexColor("#cfdeed")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+
+    elements.append(flight_table)
+
+    document.build(elements)
+
+    buffer.seek(0)
+
+    return StreamingResponse(
+        buffer,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition":
+                'attachment; filename="airport_report.pdf"'
+        }
+    )
+
+@app.get("/admin/users")
+def admin_users(db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    return [{"id": u.id, "login": u.login, "role": u.role, "is_active": u.is_active} for u in db.scalars(select(User)).all()]
+
+@app.post("/admin/users", status_code=201)
+def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    if data.role not in ROLES: raise HTTPException(422, "Неизвестная роль")
+    if db.scalar(select(User).where(User.login == data.login)): raise HTTPException(409, "Логин уже занят")
+    new_user = User(login=data.login, password_hash=hash_password(data.password), role=data.role)
+    db.add(new_user); db.flush(); record(db, user.id, "CREATE_USER", "user", new_user.id); db.commit()
+    return {"id": new_user.id, "login": new_user.login, "role": new_user.role}
+
+@app.patch("/admin/users/{user_id}/active")
+def set_user_active(user_id: int, active: bool, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    target = db.get(User, user_id)
+    if not target: raise HTTPException(404, "Пользователь не найден")
+    target.is_active = active; record(db, user.id, "SET_USER_ACTIVE", "user", target.id); db.commit()
+    return {"id": target.id, "is_active": target.is_active}
+
+@app.get("/admin/audit")
+def audit(db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    return [{"id": a.id, "user_id": a.user_id, "action": a.action, "entity": a.entity, "record_id": a.record_id, "created_at": a.created_at.isoformat()} for a in db.scalars(select(AuditLog).order_by(AuditLog.created_at.desc()).limit(500)).all()]

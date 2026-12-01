@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" agent="ChatGPT" version="24.7.17" type="device">
+  <diagram id="airport-erd" name="ERD аэропорта">
+    <mxGraphModel dx="1600" dy="1000" grid="1" gridSize="10" page="1" pageWidth="1800" pageHeight="1200">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="n_airports" value="АЭРОПОРТ&amp;#xa;PK id&amp;#xa;iata_code&amp;#xa;name&amp;#xa;city&amp;#xa;timezone" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="30" y="30" width="225" height="152" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_terminals" value="ТЕРМИНАЛ&amp;#xa;PK id&amp;#xa;FK airport_id&amp;#xa;code&amp;#xa;name" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="300" y="30" width="225" height="130" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_gates" value="ВЫХОД НА ПОСАДКУ&amp;#xa;PK id&amp;#xa;FK terminal_id&amp;#xa;code&amp;#xa;status" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="570" y="30" width="225" height="130" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_airlines" value="АВИАКОМПАНИЯ&amp;#xa;PK id&amp;#xa;iata_code&amp;#xa;name" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="30" y="270" width="225" height="108" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_aircraft" value="ВОЗДУШНОЕ СУДНО&amp;#xa;PK id&amp;#xa;FK airline_id&amp;#xa;registration_no&amp;#xa;model&amp;#xa;seat_capacity" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="300" y="270" width="225" height="152" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_system_users" value="ПОЛЬЗОВАТЕЛЬ&amp;#xa;PK id&amp;#xa;login&amp;#xa;password_hash&amp;#xa;role&amp;#xa;is_active" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="30" y="650" width="225" height="152" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_passengers" value="ПАССАЖИР&amp;#xa;PK id&amp;#xa;full_name&amp;#xa;passport_no&amp;#xa;email&amp;#xa;phone" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="1000" y="30" width="225" height="152" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_flights" value="РЕЙС&amp;#xa;PK id&amp;#xa;FK airline_id&amp;#xa;FK aircraft_id&amp;#xa;FK departure_airport_id&amp;#xa;FK arrival_airport_id&amp;#xa;FK gate_id&amp;#xa;flight_no&amp;#xa;scheduled_departure&amp;#xa;scheduled_arrival&amp;#xa;status" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="600" y="300" width="225" height="262" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_tickets" value="БИЛЕТ&amp;#xa;PK id&amp;#xa;FK passenger_id&amp;#xa;FK flight_id&amp;#xa;ticket_no&amp;#xa;travel_class&amp;#xa;seat_no&amp;#xa;booking_status" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="1000" y="330" width="225" height="196" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_boarding_passes" value="ПОСАДОЧНЫЙ ТАЛОН&amp;#xa;PK id&amp;#xa;FK ticket_id (UQ)&amp;#xa;pass_code&amp;#xa;issued_at&amp;#xa;boarded_at" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="1300" y="330" width="225" height="152" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_baggage" value="БАГАЖ&amp;#xa;PK id&amp;#xa;FK ticket_id&amp;#xa;tag_no&amp;#xa;weight_kg&amp;#xa;status" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="1300" y="560" width="225" height="152" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_security_inspections" value="ДОСМОТР&amp;#xa;PK id&amp;#xa;FK passenger_id&amp;#xa;FK flight_id&amp;#xa;FK inspector_user_id&amp;#xa;checked_at&amp;#xa;result" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="330" y="650" width="225" height="174" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_baggage_claims" value="ПРЕТЕНЗИЯ&amp;#xa;PK id&amp;#xa;FK baggage_id&amp;#xa;claim_type&amp;#xa;description&amp;#xa;status&amp;#xa;compensation" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="1570" y="560" width="225" height="174" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_flight_status_history" value="ИСТОРИЯ СТАТУСОВ&amp;#xa;PK id&amp;#xa;FK flight_id&amp;#xa;FK changed_by_user_id&amp;#xa;old_status&amp;#xa;new_status&amp;#xa;changed_at" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="700" y="700" width="225" height="174" as="geometry"/>
+        </mxCell>
+        <mxCell id="n_audit_log" value="ЖУРНАЛ АУДИТА&amp;#xa;PK id&amp;#xa;FK user_id&amp;#xa;action&amp;#xa;entity&amp;#xa;record_id&amp;#xa;details&amp;#xa;created_at" style="rounded=0;whiteSpace=wrap;html=1;align=left;verticalAlign=top;spacingLeft=8;spacingTop=7;fontSize=12;fillColor=#ffffff;strokeColor=#254568;" vertex="1" parent="1">
+          <mxGeometry x="1100" y="760" width="225" height="196" as="geometry"/>
+        </mxCell>
+        <mxCell id="r0" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_airports" target="n_terminals">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r1" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_terminals" target="n_gates">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r2" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_airlines" target="n_aircraft">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r3" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_airlines" target="n_flights">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r4" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_aircraft" target="n_flights">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r5" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_airports" target="n_flights">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r6" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_gates" target="n_flights">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r7" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_passengers" target="n_tickets">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r8" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_flights" target="n_tickets">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r9" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_tickets" target="n_boarding_passes">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r10" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_tickets" target="n_baggage">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r11" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_baggage" target="n_baggage_claims">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r12" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_passengers" target="n_security_inspections">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r13" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_flights" target="n_security_inspections">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r14" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_system_users" target="n_security_inspections">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r15" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_flights" target="n_flight_status_history">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r16" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_system_users" target="n_flight_status_history">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="r17" value="1 : N" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=ERone;startArrow=ERmany;endFill=0;startFill=0;" edge="1" parent="1" source="n_system_users" target="n_audit_log">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

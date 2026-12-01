@@ -1,0 +1,56 @@
+name: Publish airport website
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.event_name == 'workflow_dispatch' || vars.RENDER_API_URL != ''
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - name: Prepare public files
+        env:
+          API_URL: ${{ vars.RENDER_API_URL }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          api = os.environ["API_URL"].strip().rstrip("/")
+          url = urlsplit(api)
+          if (url.scheme != "https" or not url.netloc or url.username
+                  or url.path or url.query or url.fragment):
+              raise SystemExit("Set RENDER_API_URL to the HTTPS origin of the Render API.")
+
+          output = Path("_site")
+          output.mkdir()
+          for name in ("index.html", "style.css", "app.js"):
+              shutil.copyfile(Path("frontend") / name, output / name)
+          (output / "config.js").write_text(
+              f"window.AIRPORT_API_BASE = {json.dumps(api)};\n", encoding="utf-8"
+          )
+          PY
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: _site
+      - uses: actions/deploy-pages@v4
+        id: deploy

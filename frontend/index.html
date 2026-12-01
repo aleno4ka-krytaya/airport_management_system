@@ -1,0 +1,287 @@
+
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <meta
+        name="description"
+        content="AEROPORT — система управления аэропортом"
+    >
+
+    <title>AEROPORT | Центр управления</title>
+
+    <link rel="stylesheet" href="style.css">
+
+    <script src="config.js" defer></script>
+    <script src="app.js" defer></script>
+</head>
+
+<body>
+    <div class="app-shell">
+
+        <!-- Боковая панель навигации -->
+        <aside class="sidebar">
+
+            <!-- Логотип -->
+            <div class="brand">
+                <div class="brand-icon">✈</div>
+
+                <div class="brand-text">
+                    <b>AERO<span>PORT</span></b>
+                    <small>ЦЕНТР УПРАВЛЕНИЯ</small>
+                </div>
+            </div>
+
+            <div class="side-caption">
+                РАБОЧЕЕ ПРОСТРАНСТВО
+            </div>
+
+            <!-- Основное меню -->
+            <nav id="nav" aria-label="Основная навигация">
+
+                <!-- Общие разделы -->
+                <a
+                    href="#dashboard"
+                    class="active"
+                    data-page="dashboard"
+                >
+                    ▦ Обзор
+                </a>
+
+                <a
+                    href="#flights"
+                    data-page="flights"
+                >
+                    ✈ Табло рейсов
+                </a>
+
+                <!-- Диспетчер -->
+                <a
+                    href="#operations"
+                    data-page="operations"
+                    hidden data-roles="DISPATCHER"
+                >
+                    ⌁ Управление рейсами
+                </a>
+
+                <!-- Работа с пассажирами -->
+                <a
+                    href="#passengers"
+                    data-page="passengers"
+                    hidden data-roles="CHECKIN_AGENT,DISPATCHER,SECURITY_INSPECTOR"
+                >
+                    ♙ Пассажиры
+                </a>
+
+                <!-- Агент регистрации -->
+                <a
+                    href="#checkin"
+                    data-page="checkin"
+                    hidden data-roles="CHECKIN_AGENT"
+                >
+                    ▣ Регистрация
+                </a>
+
+                <a
+                    href="#baggage"
+                    data-page="baggage"
+                    hidden data-roles="CHECKIN_AGENT,PASSENGER"
+                >
+                    ▤ Багаж
+                </a>
+
+                <!-- Инспектор безопасности -->
+                <a
+                    href="#security"
+                    data-page="security"
+                    hidden data-roles="SECURITY_INSPECTOR"
+                >
+                    ◈ Досмотр
+                </a>
+
+                <!-- Работа с претензиями -->
+                <a
+                    href="#claims"
+                    data-page="claims"
+                    hidden data-roles="CHECKIN_AGENT,PASSENGER"
+                >
+                    ◇ Претензии
+                </a>
+
+                <!-- Аналитика -->
+                <a
+                    href="#reports"
+                    data-page="reports"
+                    hidden data-roles="DISPATCHER,CHECKIN_AGENT,SECURITY_INSPECTOR,DB_ADMIN"
+                >
+                    ▥ Аналитика
+                </a>
+
+                <!-- Только администратор БД -->
+                <a
+                    href="#admin"
+                    data-page="admin"
+                    hidden data-roles="DB_ADMIN"
+                >
+                    ⚙ Администрирование
+                </a>
+
+            </nav>
+
+        </aside>
+
+        <!-- Основная область приложения -->
+        <main class="main">
+
+            <!-- Верхняя панель -->
+            <header class="topbar">
+
+                <div class="page-heading">
+                    <div class="eyebrow">
+                        АЭРОПОРТ
+                    </div>
+
+                    <h1 id="page-title">
+                        Центр управления
+                    </h1>
+                </div>
+
+                <div class="top-actions">
+
+                    <!-- Текущая дата -->
+                    <time
+                        class="date-chip"
+                        id="clock"
+                    ></time>
+
+                    <!-- Информация о пользователе -->
+                    <div class="user-chip">
+
+                        <div
+                            class="avatar"
+                            id="avatar"
+                        >
+                            Г
+                        </div>
+
+                        <div class="user-info">
+                            <b id="user-name">Гость</b>
+
+                            <small id="user-role">
+                                Публичный доступ
+                            </small>
+                        </div>
+
+                    </div>
+
+                    <a class="outline action-link" id="login-link" href="#login-panel">Войти</a>
+
+                    <!-- Выход из аккаунта -->
+                    <button
+                        type="button"
+                        class="outline"
+                        id="logout"
+                        hidden
+                    >
+                        Выйти
+                    </button>
+
+                </div>
+
+            </header>
+
+            <!-- Контент выбранного раздела -->
+            <section
+                id="content"
+                aria-live="polite"
+                hidden
+            ></section>
+
+            <!-- Панель авторизации -->
+            <section
+                id="login-panel"
+                class="login-card"
+                aria-label="Авторизация"
+            >
+
+                <div class="login-copy">
+
+                    <div class="eyebrow">
+                        ДОСТУП ДЛЯ СОТРУДНИКОВ
+                    </div>
+
+                    <h2>
+                        Операционный центр<br>
+                        аэропорта
+                    </h2>
+
+                    <p>
+                        Войдите, чтобы получить доступ
+                        к рабочим инструментам
+                        в соответствии с вашей ролью.
+                    </p>
+
+                </div>
+
+                <!-- Форма входа -->
+                <form id="login-form">
+
+                    <label>
+                        Логин
+
+                        <input
+                            type="text"
+                            name="login"
+                            placeholder="Введите логин"
+                            autocomplete="username"
+                            required
+                        >
+                    </label>
+
+                    <label>
+                        Пароль
+
+                        <input
+                            type="password"
+                            name="password"
+                            placeholder="Введите пароль"
+                            autocomplete="current-password"
+                            required
+                        >
+                    </label>
+
+                    <button
+                        type="submit"
+                        class="primary"
+                    >
+                        Войти в систему
+                    </button>
+
+                    <p class="muted">
+                        Табло рейсов доступно без авторизации.
+                    </p>
+
+                </form>
+
+            </section>
+
+            <!-- Уведомления -->
+            <div
+                id="toast"
+                class="toast"
+                role="status"
+                aria-live="polite"
+            ></div>
+
+            <!-- Нижняя часть страницы -->
+            <footer>
+                © 2026 AEROPORT · Центр управления аэропортом
+            </footer>
+
+        </main>
+
+    </div>
+</body>
+</html>
