@@ -5,7 +5,7 @@ services:
     plan: free
     region: frankfurt
     healthCheckPath: /health
-    dockerCommand: /bin/sh -c 'python -m app.bootstrap_render && exec uvicorn app.main:app --host 0.0.0.0 --port "$PORT"'
+    dockerCommand: python -m app.bootstrap_render
     envVars:
       - key: DATABASE_URL
         fromDatabase:
@@ -17,6 +17,8 @@ services:
         sync: false
       - key: CORS_ORIGIN
         sync: false
+      - key: LOAD_DEMO_DATA
+        value: "1"
 
 databases:
   - name: airport-postgres

@@ -41,3 +41,7 @@ def main():
 
 if __name__ == "__main__":
     main()
+    os.execvp("uvicorn", [
+        "uvicorn", "app.main:app", "--host", "0.0.0.0",
+        "--port", os.environ.get("PORT", "10000"),
+    ])
