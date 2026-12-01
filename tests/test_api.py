@@ -1,5 +1,16 @@
 from tests.conftest import auth
 
+def test_admin_can_delete_another_user(client):
+    admin = auth(client, "DB_ADMIN")
+    passenger = auth(client, "PASSENGER")
+    assert client.delete("/admin/users/2", headers=passenger).status_code == 403
+    assert client.delete("/admin/users/1", headers=admin).status_code == 409
+    assert client.delete("/admin/users/2", headers=admin).status_code == 204
+    assert client.delete("/admin/users/2", headers=admin).status_code == 404
+    assert client.post("/auth/login", json={
+        "login": "dispatcher", "password": "Password123!",
+    }).status_code == 401
+
 def test_health(client):
     assert client.get("/health").json()["status"] == "ok"
 

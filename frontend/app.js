@@ -1081,13 +1081,18 @@ async function showPage(page) {
                     </form>
 
                     ${table(
-                        ["ID", "Логин", "Роль", "Активен"],
+                        ["ID", "Логин", "Роль", "Активен", "Действия"],
                         users.map((user) => `
                             <tr>
                                 <td>${user.id}</td>
                                 <td>${escapeHtml(user.login)}</td>
                                 <td>${roleNames[user.role]}</td>
                                 <td>${user.is_active ? "Да" : "Нет"}</td>
+                                <td>${user.login === loginName ? "—" : `
+                                    <button type="button" class="outline" data-delete-user="${user.id}">
+                                        Удалить
+                                    </button>
+                                `}</td>
                             </tr>
                         `)
                     )}
@@ -1122,6 +1127,21 @@ async function showPage(page) {
             `;
 
             $("#user-form").onsubmit = submitUser;
+            content.querySelectorAll("[data-delete-user]").forEach((button) => {
+                const target = users.find((user) => String(user.id) === button.dataset.deleteUser);
+                button.onclick = async () => {
+                    if (!window.confirm(`Удалить учётную запись «${target.login}»?`)) return;
+                    button.disabled = true;
+                    try {
+                        await api(`/admin/users/${target.id}`, { method: "DELETE" });
+                        toast("Учётная запись удалена");
+                        if (button.isConnected) showPage("admin");
+                    } catch (error) {
+                        toast(error.message);
+                        button.disabled = false;
+                    }
+                };
+            });
         }
 
     } catch (error) {

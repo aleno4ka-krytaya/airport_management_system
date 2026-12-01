@@ -23,6 +23,7 @@ from reportlab.platypus import (
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.models import User, Airport, Airline, Aircraft, Flight, Passenger, Ticket, BoardingPass, Baggage, Inspection, Claim, FlightStatusHistory, AuditLog, Gate, Terminal
@@ -36,7 +37,7 @@ app = FastAPI(title="Airport Management System", version="1.0.0", description="�
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.cors_origin.rstrip("/")] if settings.cors_origin else [],
-    allow_methods=["GET", "POST", "PATCH"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -592,6 +593,23 @@ def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = De
     new_user = User(login=data.login, password_hash=hash_password(data.password), role=data.role)
     db.add(new_user); db.flush(); record(db, user.id, "CREATE_USER", "user", new_user.id); db.commit()
     return {"id": new_user.id, "login": new_user.login, "role": new_user.role}
+
+@app.delete("/admin/users/{user_id}", status_code=204)
+def delete_user(user_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    if user_id == user.id:
+        raise HTTPException(409, "Нельзя удалить собственную учётную запись")
+    target = db.get(User, user_id)
+    if target is None:
+        raise HTTPException(404, "Пользователь не найден")
+    try:
+        db.delete(target)
+        db.flush()
+        record(db, user.id, "DELETE", "user", user_id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "У пользователя есть связанные записи. Его можно отключить.") from None
+
 
 @app.patch("/admin/users/{user_id}/active")
 def set_user_active(user_id: int, active: bool, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
