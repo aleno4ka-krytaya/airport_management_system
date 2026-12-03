@@ -1082,6 +1082,8 @@ async function showPage(page) {
 
             if (request !== pageRequest) return;
 
+            const userLogins = new Map(users.map(user => [user.id, user.login]));
+
             content.innerHTML = `
                 <div class="panel">
                     <div class="panel-head">
@@ -1143,7 +1145,7 @@ async function showPage(page) {
                             "Пользователь",
                             "Действие",
                             "Сущность",
-                            "ID"
+                            "ID записи"
                         ],
                         audit.map((item) => `
                             <tr>
@@ -1152,10 +1154,12 @@ async function showPage(page) {
                                         item.created_at
                                     ).toLocaleString()}
                                 </td>
-                                <td>${item.user_id || "—"}</td>
+                                <td>${escapeHtml(item.user_id == null
+                                    ? "Система"
+                                    : userLogins.get(item.user_id) ?? `Пользователь №${item.user_id}`)}</td>
                                 <td>${escapeHtml(item.action)}</td>
                                 <td>${escapeHtml(item.entity)}</td>
-                                <td>${item.record_id || "—"}</td>
+                                <td>${item.record_id ?? "—"}</td>
                             </tr>
                         `)
                     )}
