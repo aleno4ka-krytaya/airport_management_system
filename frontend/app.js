@@ -932,7 +932,8 @@ async function showPage(page) {
                             "Рейс",
                             "Результат",
                             "Время",
-                            "Комментарий"
+                            "Комментарий",
+                            "Действия"
                         ],
                         rows.map((inspection) => `
                             <tr>
@@ -946,6 +947,11 @@ async function showPage(page) {
                                     ).toLocaleString()}
                                 </td>
                                 <td>${escapeHtml(inspection.notes?.trim() || "—")}</td>
+                                <td>${inspection.can_delete ? `
+                                    <button type="button" class="outline" data-delete-inspection="${inspection.id}">
+                                        Удалить
+                                    </button>
+                                ` : "—"}</td>
                             </tr>
                         `)
                     )}
@@ -953,6 +959,21 @@ async function showPage(page) {
             `;
 
             $("#inspection-form").onsubmit = submitInspection;
+            content.querySelectorAll("[data-delete-inspection]").forEach((button) => {
+                button.onclick = async () => {
+                    const id = button.dataset.deleteInspection;
+                    if (!window.confirm(`Удалить запись досмотра №${id}?`)) return;
+                    button.disabled = true;
+                    try {
+                        await api(`/inspections/${id}`, { method: "DELETE" });
+                        toast("Запись досмотра удалена");
+                        if (button.isConnected) showPage("security");
+                    } catch (error) {
+                        toast(error.message);
+                        button.disabled = false;
+                    }
+                };
+            });
 
         // ----------------------------------------------------
         // ПРЕТЕНЗИИ ПО БАГАЖУ

@@ -1,4 +1,34 @@
 from tests.conftest import auth
+from app.database import get_db
+from app.models import Inspection
+
+
+def test_inspection_deletion_respects_ownership_and_audits(client):
+    admin = auth(client, "DB_ADMIN")
+    inspector = auth(client, "SECURITY_INSPECTOR")
+    dispatcher = auth(client, "DISPATCHER")
+    session = client.app.dependency_overrides[get_db]()
+    db = next(session)
+    try:
+        db.add_all([
+            Inspection(id=10, passenger_id=1, flight_id=1, inspector_user_id=4, result="PASSED"),
+            Inspection(id=11, passenger_id=1, flight_id=1, inspector_user_id=1, result="PASSED"),
+        ])
+        db.commit()
+    finally:
+        session.close()
+
+    rows = client.get("/inspections", headers=inspector).json()
+    assert {row["id"]: row["can_delete"] for row in rows} == {10: True, 11: False}
+    assert client.delete("/inspections/10", headers=dispatcher).status_code == 403
+    assert client.delete("/inspections/11", headers=inspector).status_code == 403
+    assert client.delete("/inspections/10", headers=inspector).status_code == 204
+    assert client.delete("/inspections/10", headers=inspector).status_code == 404
+    assert client.delete("/inspections/11", headers=admin).status_code == 204
+    assert client.get("/inspections", headers=admin).json() == []
+    audit = client.get("/admin/audit", headers=admin).json()
+    assert {(item["user_id"], item["record_id"]) for item in audit
+            if item["action"] == "DELETE" and item["entity"] == "inspection"} == {(4, 10), (1, 11)}
 
 def test_inspection_rejects_missing_passenger(client):
     inspector = auth(client, "SECURITY_INSPECTOR")

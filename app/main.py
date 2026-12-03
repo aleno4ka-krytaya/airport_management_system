@@ -291,9 +291,22 @@ def list_inspections(db: Session = Depends(get_db), user: User = Depends(require
             "result": inspection.result,
             "checked_at": inspection.checked_at.isoformat(),
             "notes": inspection.notes,
+            "can_delete": user.role == "DB_ADMIN" or inspection.inspector_user_id == user.id,
         }
         for inspection in db.scalars(select(Inspection)).all()
     ]
+
+@app.delete("/inspections/{inspection_id}", status_code=204)
+def delete_inspection(inspection_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("SECURITY_INSPECTOR", "DB_ADMIN"))):
+    inspection = db.get(Inspection, inspection_id, with_for_update=True)
+    if inspection is None:
+        raise HTTPException(404, "Запись досмотра не найдена")
+    if user.role != "DB_ADMIN" and inspection.inspector_user_id != user.id:
+        raise HTTPException(403, "Инспектор может удалять только свои записи")
+
+    record(db, user.id, "DELETE", "inspection", inspection_id)
+    db.delete(inspection)
+    db.commit()
 
 @app.post("/claims", status_code=201)
 def create_claim(data: ClaimCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
