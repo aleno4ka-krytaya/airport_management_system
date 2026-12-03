@@ -868,6 +868,12 @@ async function showPage(page) {
 
             if (request !== pageRequest) return;
 
+            const passengerNames = new Map(passengers.map(passenger => [passenger.id, passenger.full_name]));
+            const flightNames = new Map(flights.map(flight => [
+                flight.id,
+                `${flight.flight_no} · ${flight.origin} — ${flight.destination}`
+            ]));
+
             content.innerHTML = `
                 <div class="panel">
                     <div class="panel-head">
@@ -925,19 +931,21 @@ async function showPage(page) {
                             "Пассажир",
                             "Рейс",
                             "Результат",
-                            "Время"
+                            "Время",
+                            "Комментарий"
                         ],
                         rows.map((inspection) => `
                             <tr>
                                 <td>${inspection.id}</td>
-                                <td>${inspection.passenger_id}</td>
-                                <td>${inspection.flight_id}</td>
+                                <td>${escapeHtml(passengerNames.get(inspection.passenger_id) ?? "—")}</td>
+                                <td>${escapeHtml(flightNames.get(inspection.flight_id) ?? "—")}</td>
                                 <td>${status(inspection.result)}</td>
                                 <td>
                                     ${new Date(
                                         inspection.checked_at
                                     ).toLocaleString()}
                                 </td>
+                                <td>${escapeHtml(inspection.notes?.trim() || "—")}</td>
                             </tr>
                         `)
                     )}

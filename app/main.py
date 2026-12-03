@@ -283,7 +283,17 @@ def create_inspection(data: InspectionCreate, db: Session = Depends(get_db), use
 
 @app.get("/inspections")
 def list_inspections(db: Session = Depends(get_db), user: User = Depends(require_roles("SECURITY_INSPECTOR", "DB_ADMIN"))):
-    return [{"id": i.id, "passenger_id": i.passenger_id, "flight_id": i.flight_id, "result": i.result, "checked_at": i.checked_at.isoformat()} for i in db.scalars(select(Inspection)).all()]
+    return [
+        {
+            "id": inspection.id,
+            "passenger_id": inspection.passenger_id,
+            "flight_id": inspection.flight_id,
+            "result": inspection.result,
+            "checked_at": inspection.checked_at.isoformat(),
+            "notes": inspection.notes,
+        }
+        for inspection in db.scalars(select(Inspection)).all()
+    ]
 
 @app.post("/claims", status_code=201)
 def create_claim(data: ClaimCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
