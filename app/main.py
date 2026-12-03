@@ -272,6 +272,10 @@ def list_baggage(db: Session = Depends(get_db), user: User = Depends(require_rol
 def create_inspection(data: InspectionCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("SECURITY_INSPECTOR", "DB_ADMIN"))):
     if data.result not in {"PASSED", "REJECTED", "SECONDARY_CHECK"}:
         raise HTTPException(422, "Недопустимый результат досмотра")
+    if db.get(Passenger, data.passenger_id) is None:
+        raise HTTPException(404, "Пассажир не найден")
+    if db.get(Flight, data.flight_id) is None:
+        raise HTTPException(404, "Рейс не найден")
     inspection = Inspection(**data.model_dump(), inspector_user_id=user.id)
     db.add(inspection); db.flush(); record(db, user.id, "INSPECTION", "passenger", data.passenger_id)
     db.commit(); db.refresh(inspection)

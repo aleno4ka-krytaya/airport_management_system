@@ -1,5 +1,13 @@
 from tests.conftest import auth
 
+def test_inspection_rejects_missing_passenger(client):
+    inspector = auth(client, "SECURITY_INSPECTOR")
+    response = client.post("/inspections", headers=inspector, json={
+        "passenger_id": 999, "flight_id": 123, "result": "PASSED",
+    })
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Пассажир не найден"
+
 def test_admin_can_delete_another_user(client):
     admin = auth(client, "DB_ADMIN")
     passenger = auth(client, "PASSENGER")

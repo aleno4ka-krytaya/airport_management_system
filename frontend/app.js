@@ -860,7 +860,11 @@ async function showPage(page) {
         // ----------------------------------------------------
 
         } else if (page === "security") {
-            const rows = await api("/inspections");
+            const [rows, passengers, flights] = await Promise.all([
+                api("/inspections"),
+                api("/passengers"),
+                api("/flights")
+            ]);
 
             if (request !== pageRequest) return;
 
@@ -874,19 +878,22 @@ async function showPage(page) {
                         id="inspection-form"
                         class="toolbar"
                     >
-                        <input
-                            name="passenger_id"
-                            type="number"
-                            aria-label="ID пассажира" placeholder="ID пассажира"
-                            required
-                        >
+                        <select name="passenger_id" aria-label="Пассажир" required>
+                            <option value="">${passengers.length ? "Выберите пассажира" : "Нет пассажиров"}</option>
+                            ${passengers.map(passenger => `
+                                <option value="${passenger.id}">${escapeHtml(passenger.full_name)} · №${passenger.id}</option>
+                            `).join("")}
+                        </select>
 
-                        <input
-                            name="flight_id"
-                            type="number"
-                            aria-label="ID рейса" placeholder="ID рейса"
-                            required
-                        >
+                        <select name="flight_id" aria-label="Рейс" required>
+                            <option value="">${flights.length ? "Выберите рейс" : "Нет рейсов"}</option>
+                            ${flights.map(flight => `
+                                <option value="${flight.id}">
+                                    ${escapeHtml(flight.flight_no)} · ${escapeHtml(flight.origin)} — ${escapeHtml(flight.destination)}
+                                    · ${new Date(flight.departure).toLocaleString("ru-RU")}
+                                </option>
+                            `).join("")}
+                        </select>
 
                         <select name="result" aria-label="Результат досмотра">
                             <option value="PASSED">
