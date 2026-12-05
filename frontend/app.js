@@ -11,6 +11,7 @@ const titles = {
     operations: "Управление рейсами",
     passengers: "Пассажиры",
     checkin: "Регистрация пассажиров",
+    tickets: "Мои билеты",
     baggage: "Багаж",
     security: "Досмотр безопасности",
     claims: "Претензии по багажу",
@@ -206,6 +207,7 @@ async function showPage(page) {
         "operations",
         "passengers",
         "checkin",
+        "tickets",
         "baggage",
         "security",
         "claims",
@@ -291,19 +293,30 @@ async function showPage(page) {
                 </div>
             `;
 
-            $("#flight-search").oninput = () => {
+            const search = $("#flight-search");
+            const statusFilter = document.createElement("select");
+            statusFilter.setAttribute("aria-label", "Фильтр по статусу рейса");
+            statusFilter.add(new Option("Все статусы", ""));
+            for (const value of new Set(rows.map(flight => flight.status))) {
+                statusFilter.add(new Option(statusLabel(value), value));
+            }
+            search.after(statusFilter);
+            const filterFlights = () => {
                 const query =
                     $("#flight-search").value.trim().toLowerCase();
 
                 const filteredRows = rows.filter((flight) =>
                     (
                         `${flight.flight_no} ${flight.origin} ${flight.destination}`
-                    ).toLowerCase().includes(query)
+                    ).toLowerCase().includes(query) &&
+                    (!statusFilter.value || flight.status === statusFilter.value)
                 );
 
                 $("#flight-table").innerHTML =
                     flightTable(filteredRows);
             };
+            search.oninput = filterFlights;
+            statusFilter.onchange = filterFlights;
 
         // ----------------------------------------------------
         // ГЛАВНАЯ ПАНЕЛЬ
@@ -783,6 +796,23 @@ async function showPage(page) {
         // БАГАЖ
         // ----------------------------------------------------
 
+        } else if (page === "tickets") {
+            const [tickets, flights] = await Promise.all([api("/tickets"), api("/flights")]);
+            if (request !== pageRequest) return;
+            const flightNumbers = new Map(flights.map(flight => [flight.id, flight.flight_no]));
+            content.innerHTML = `
+                <div class="panel">
+                    <h3>Мои билеты</h3>
+                    ${table(["Номер билета", "Рейс", "Место", "Статус"], tickets.map(ticket => `
+                        <tr>
+                            <td>${escapeHtml(ticket.ticket_no)}</td>
+                            <td>${escapeHtml(flightNumbers.get(ticket.flight_id) ?? "—")}</td>
+                            <td>${escapeHtml(ticket.seat_no ?? "—")}</td>
+                            <td>${status(ticket.status)}</td>
+                        </tr>
+                    `))}
+                </div>
+            `;
         } else if (page === "baggage") {
             const rows = await api("/baggage");
 
@@ -925,6 +955,16 @@ async function showPage(page) {
                         </button>
                     </form>
 
+                    <label class="field">
+                        Фильтр журнала по результату
+                        <select id="inspection-result-filter">
+                            <option value="">Все результаты</option>
+                            ${["PASSED", "REJECTED", "SECONDARY_CHECK"].map(value => `
+                                <option value="${value}">${statusLabel(value)}</option>
+                            `).join("")}
+                        </select>
+                    </label>
+
                     ${table(
                         [
                             "ID",
@@ -936,7 +976,7 @@ async function showPage(page) {
                             "Действия"
                         ],
                         rows.map((inspection) => `
-                            <tr>
+                            <tr data-inspection-result="${escapeHtml(inspection.result)}">
                                 <td>${inspection.id}</td>
                                 <td>${escapeHtml(passengerNames.get(inspection.passenger_id) ?? "—")}</td>
                                 <td>${escapeHtml(flightNames.get(inspection.flight_id) ?? "—")}</td>
@@ -959,6 +999,12 @@ async function showPage(page) {
             `;
 
             $("#inspection-form").onsubmit = submitInspection;
+            const resultFilter = $("#inspection-result-filter");
+            resultFilter.onchange = () => {
+                content.querySelectorAll("[data-inspection-result]").forEach(row => {
+                    row.hidden = !!resultFilter.value && row.dataset.inspectionResult !== resultFilter.value;
+                });
+            };
             content.querySelectorAll("[data-delete-inspection]").forEach((button) => {
                 button.onclick = async () => {
                     const id = button.dataset.deleteInspection;
@@ -1075,14 +1121,18 @@ async function showPage(page) {
         // ----------------------------------------------------
 
         } else if (page === "admin") {
-            const [users, audit] = await Promise.all([
+            const [users, audit, passengers] = await Promise.all([
                 api("/admin/users"),
-                api("/admin/audit")
+                api("/admin/audit"),
+                api("/passengers")
             ]);
 
             if (request !== pageRequest) return;
 
             const userLogins = new Map(users.map(user => [user.id, user.login]));
+            const passengerOptions = passengers.map(passenger => `
+                <option value="${passenger.id}">${escapeHtml(passenger.full_name)} · №${passenger.id}</option>
+            `).join("");
 
             content.innerHTML = `
                 <div class="panel">
@@ -1113,6 +1163,11 @@ async function showPage(page) {
                             `).join("")}
                         </select>
 
+                        <select name="passenger_id" aria-label="Профиль пассажира" hidden disabled>
+                            <option value="">Выберите профиль пассажира</option>
+                            ${passengerOptions}
+                        </select>
+
                         <button class="primary">
                             Создать пользователя
                         </button>
@@ -1127,6 +1182,9 @@ async function showPage(page) {
                                 <td>${roleNames[user.role]}</td>
                                 <td>${user.is_active ? "Да" : "Нет"}</td>
                                 <td>${user.login === loginName ? "—" : `
+                                    <button type="button" class="outline" data-toggle-user="${user.id}">
+                                        ${user.is_active ? "Отключить" : "Включить"}
+                                    </button>
                                     <button type="button" class="outline" data-delete-user="${user.id}">
                                         Удалить
                                     </button>
@@ -1134,6 +1192,23 @@ async function showPage(page) {
                             </tr>
                         `)
                     )}
+                </div>
+
+                <div class="panel">
+                    <h3>Привязка профиля пассажира</h3>
+                    <form id="link-passenger-form" class="toolbar">
+                        <select name="user_id" aria-label="Учётная запись пассажира" required>
+                            <option value="">Выберите логин пассажира</option>
+                            ${users.filter(user => user.role === "PASSENGER").map(user => `
+                                <option value="${user.id}">${escapeHtml(user.login)}</option>
+                            `).join("")}
+                        </select>
+                        <select name="passenger_id" aria-label="Профиль пассажира" required>
+                            <option value="">Выберите профиль пассажира</option>
+                            ${passengerOptions}
+                        </select>
+                        <button class="primary">Привязать профиль</button>
+                    </form>
                 </div>
 
                 <div class="panel">
@@ -1166,7 +1241,47 @@ async function showPage(page) {
                 </div>
             `;
 
-            $("#user-form").onsubmit = submitUser;
+            const userForm = $("#user-form");
+            const roleField = userForm.elements.role;
+            const passengerField = userForm.elements.passenger_id;
+            roleField.onchange = () => {
+                const needsPassenger = roleField.value === "PASSENGER";
+                passengerField.hidden = !needsPassenger;
+                passengerField.disabled = !needsPassenger;
+                passengerField.required = needsPassenger;
+            };
+            roleField.onchange();
+            userForm.onsubmit = submitUser;
+            $("#link-passenger-form").onsubmit = async (event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const {user_id, passenger_id} = Object.fromEntries(new FormData(form));
+                const button = form.querySelector("button");
+                button.disabled = true;
+                try {
+                    await api(`/admin/users/${user_id}/passenger?passenger_id=${passenger_id}`, { method: "PATCH" });
+                    toast("Профиль пассажира привязан");
+                    if (form.isConnected) showPage("admin");
+                } catch (error) {
+                    toast(error.message);
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            content.querySelectorAll("[data-toggle-user]").forEach((button) => {
+                const target = users.find(user => String(user.id) === button.dataset.toggleUser);
+                button.onclick = async () => {
+                    button.disabled = true;
+                    try {
+                        await api(`/admin/users/${target.id}/active?active=${!target.is_active}`, { method: "PATCH" });
+                        toast(target.is_active ? "Доступ отключён" : "Доступ включён");
+                        if (button.isConnected) showPage("admin");
+                    } catch (error) {
+                        toast(error.message);
+                        button.disabled = false;
+                    }
+                };
+            });
             content.querySelectorAll("[data-delete-user]").forEach((button) => {
                 const target = users.find((user) => String(user.id) === button.dataset.deleteUser);
                 button.onclick = async () => {

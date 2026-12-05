@@ -9,6 +9,7 @@ class UserCreate(BaseModel):
     login: str = Field(min_length=3, max_length=60)
     password: str = Field(min_length=8, max_length=128)
     role: str
+    passenger_id: int | None = Field(default=None, gt=0)
 
 class PassengerCreate(BaseModel):
     full_name: str = Field(min_length=3, max_length=160)

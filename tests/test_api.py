@@ -1,6 +1,37 @@
 from tests.conftest import auth
 from app.database import get_db
-from app.models import Inspection
+from app.models import Baggage, Inspection, Passenger, Ticket
+
+
+def test_passenger_account_limits_access_to_linked_profile(client):
+    admin = auth(client, "DB_ADMIN")
+    passenger = auth(client, "PASSENGER")
+    session = client.app.dependency_overrides[get_db]()
+    db = next(session)
+    try:
+        db.add_all([
+            Passenger(id=101, full_name="Учебный пассажир", passport_no="DEMO-101"),
+            Passenger(id=102, full_name="Другой пассажир", passport_no="DEMO-102"),
+            Ticket(id=201, passenger_id=101, flight_id=1, ticket_no="T-101"),
+            Ticket(id=202, passenger_id=102, flight_id=1, ticket_no="T-102"),
+            Baggage(id=301, ticket_id=201, tag_no="B-101", weight_kg=10),
+            Baggage(id=302, ticket_id=202, tag_no="B-102", weight_kg=11),
+        ])
+        db.commit()
+    finally:
+        session.close()
+
+    url = "/admin/users/5/passenger?passenger_id=101"
+    assert client.patch(url, headers=passenger).status_code == 403
+    assert client.get("/tickets", headers=passenger).json() == []
+    assert client.patch(url, headers=admin).json() == {"passenger_id": 101}
+    assert [row["id"] for row in client.get("/tickets", headers=passenger).json()] == [201]
+    assert [row["id"] for row in client.get("/baggage", headers=passenger).json()] == [301]
+
+    claim = {"claim_type": "DELAYED", "description": "Учебное обращение"}
+    assert client.post("/claims", headers=passenger, json={**claim, "baggage_id": 302}).status_code == 404
+    assert client.post("/claims", headers=passenger, json={**claim, "baggage_id": 301}).status_code == 201
+    assert [row["baggage_id"] for row in client.get("/claims", headers=passenger).json()] == [301]
 
 
 def test_inspection_deletion_respects_ownership_and_audits(client):

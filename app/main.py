@@ -31,6 +31,7 @@ from app.schemas import LoginInput, UserCreate, PassengerCreate, FlightCreate, C
 from app.security import hash_password, verify_password, create_access_token, get_current_user, require_roles, ROLES
 from app.audit import record
 from app.config import settings
+from app.models import PassengerAccount
 
 Base.metadata.create_all(bind=engine)
 app = FastAPI(title="Airport Management System", version="1.0.0", description="Система управления деятельностью аэропорта")
@@ -237,8 +238,11 @@ def create_passenger(data: PassengerCreate, db: Session = Depends(get_db), user:
     return {"id": p.id, "full_name": p.full_name}
 
 @app.get("/tickets")
-def list_tickets(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
-    return [{"id": t.id, "ticket_no": t.ticket_no, "passenger_id": t.passenger_id, "flight_id": t.flight_id, "seat_no": t.seat_no, "status": t.booking_status} for t in db.scalars(select(Ticket)).all()]
+def list_tickets(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN", "PASSENGER"))):
+    stmt = select(Ticket)
+    if user.role == "PASSENGER":
+        stmt = stmt.join(PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id).where(PassengerAccount.user_id == user.id)
+    return [{"id": t.id, "ticket_no": t.ticket_no, "passenger_id": t.passenger_id, "flight_id": t.flight_id, "seat_no": t.seat_no, "status": t.booking_status} for t in db.scalars(stmt).all()]
 
 @app.post("/check-in")
 def check_in(data: CheckInInput, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
@@ -265,7 +269,9 @@ def add_baggage(data: BaggageCreate, db: Session = Depends(get_db), user: User =
 def list_baggage(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
     stmt = select(Baggage)
     if user.role == "PASSENGER":
-        stmt = stmt.join(Ticket, Baggage.ticket_id == Ticket.id).where(Ticket.passenger_id == user.id)
+        stmt = stmt.join(Ticket, Baggage.ticket_id == Ticket.id).join(
+            PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id
+        ).where(PassengerAccount.user_id == user.id)
     return [{"id": b.id, "ticket_id": b.ticket_id, "tag_no": b.tag_no, "weight_kg": float(b.weight_kg), "status": b.status} for b in db.scalars(stmt).all()]
 
 @app.post("/inspections", status_code=201)
@@ -311,7 +317,13 @@ def delete_inspection(inspection_id: int, db: Session = Depends(get_db), user: U
 @app.post("/claims", status_code=201)
 def create_claim(data: ClaimCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
     if data.claim_type not in {"LOST", "DAMAGED", "DELAYED"}: raise HTTPException(422, "Недопустимый тип претензии")
-    if not db.get(Baggage, data.baggage_id): raise HTTPException(404, "Багаж не найден")
+    stmt = select(Baggage).where(Baggage.id == data.baggage_id)
+    if user.role == "PASSENGER":
+        stmt = stmt.join(Ticket, Baggage.ticket_id == Ticket.id).join(
+            PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id
+        ).where(PassengerAccount.user_id == user.id)
+    if db.scalar(stmt) is None:
+        raise HTTPException(404, "Багаж не найден")
     claim = Claim(**data.model_dump()); db.add(claim); db.flush()
     record(db, user.id, "CREATE_CLAIM", "claim", claim.id); db.commit()
     return {"id": claim.id, "status": claim.status}
@@ -320,7 +332,11 @@ def create_claim(data: ClaimCreate, db: Session = Depends(get_db), user: User = 
 def list_claims(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
     stmt = select(Claim)
     if user.role == "PASSENGER":
-        stmt = stmt.join(Baggage, Claim.baggage_id == Baggage.id).join(Ticket, Baggage.ticket_id == Ticket.id).where(Ticket.passenger_id == user.id)
+        stmt = stmt.join(Baggage, Claim.baggage_id == Baggage.id).join(
+            Ticket, Baggage.ticket_id == Ticket.id
+        ).join(PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id).where(
+            PassengerAccount.user_id == user.id
+        )
     return [{"id": c.id, "baggage_id": c.baggage_id, "type": c.claim_type, "description": c.description, "status": c.status, "compensation": float(c.compensation)} for c in db.scalars(stmt).all()]
 
 @app.patch("/claims/{claim_id}")
@@ -617,8 +633,22 @@ def admin_users(db: Session = Depends(get_db), user: User = Depends(require_role
 def create_user(data: UserCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
     if data.role not in ROLES: raise HTTPException(422, "Неизвестная роль")
     if db.scalar(select(User).where(User.login == data.login)): raise HTTPException(409, "Логин уже занят")
+    if data.passenger_id is not None:
+        if data.role != "PASSENGER":
+            raise HTTPException(422, "Профиль пассажира можно привязать только к роли «Пассажир»")
+        if db.get(Passenger, data.passenger_id) is None:
+            raise HTTPException(404, "Пассажир не найден")
     new_user = User(login=data.login, password_hash=hash_password(data.password), role=data.role)
-    db.add(new_user); db.flush(); record(db, user.id, "CREATE_USER", "user", new_user.id); db.commit()
+    try:
+        db.add(new_user)
+        db.flush()
+        if data.passenger_id is not None:
+            db.add(PassengerAccount(user_id=new_user.id, passenger_id=data.passenger_id))
+        record(db, user.id, "CREATE_USER", "user", new_user.id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Логин или профиль пассажира уже занят") from None
     return {"id": new_user.id, "login": new_user.login, "role": new_user.role}
 
 @app.delete("/admin/users/{user_id}", status_code=204)
@@ -638,8 +668,38 @@ def delete_user(user_id: int, db: Session = Depends(get_db), user: User = Depend
         raise HTTPException(409, "У пользователя есть связанные записи. Его можно отключить.") from None
 
 
+@app.patch("/admin/users/{user_id}/passenger")
+def link_passenger_account(
+    user_id: int,
+    passenger_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_roles("DB_ADMIN")),
+):
+    target = db.get(User, user_id, with_for_update=True)
+    if target is None or target.role != "PASSENGER":
+        raise HTTPException(404, "Учётная запись пассажира не найдена")
+    if db.get(Passenger, passenger_id) is None:
+        raise HTTPException(404, "Пассажир не найден")
+    link = db.get(PassengerAccount, user_id)
+    if link is not None and link.passenger_id == passenger_id:
+        return {"passenger_id": passenger_id}
+    if link is None:
+        db.add(PassengerAccount(user_id=user_id, passenger_id=passenger_id))
+    else:
+        link.passenger_id = passenger_id
+    record(db, user.id, "LINK_PASSENGER", "user", user_id, f"passenger_id={passenger_id}")
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Профиль уже привязан к другой учётной записи") from None
+    return {"passenger_id": passenger_id}
+
+
 @app.patch("/admin/users/{user_id}/active")
 def set_user_active(user_id: int, active: bool, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    if user_id == user.id and not active:
+        raise HTTPException(409, "Нельзя отключить собственную учётную запись")
     target = db.get(User, user_id)
     if not target: raise HTTPException(404, "Пользователь не найден")
     target.is_active = active; record(db, user.id, "SET_USER_ACTIVE", "user", target.id); db.commit()

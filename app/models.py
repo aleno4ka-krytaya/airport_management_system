@@ -60,6 +60,12 @@ class Passenger(Base):
     email: Mapped[str | None] = mapped_column(String(120), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
+class PassengerAccount(Base):
+    __tablename__ = "passenger_accounts"
+    user_id: Mapped[int] = mapped_column(ForeignKey("system_users.id", ondelete="CASCADE"), primary_key=True)
+    passenger_id: Mapped[int] = mapped_column(ForeignKey("passengers.id"), unique=True)
+
+
 class Flight(Base):
     __tablename__ = "flights"
     id: Mapped[int] = mapped_column(primary_key=True)

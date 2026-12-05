@@ -184,7 +184,7 @@ button:disabled { opacity: .65; cursor: wait; }
     gap: 10px;
     margin-bottom: 16px;
 }
-.flight-board .toolbar { grid-template-columns: minmax(0, 340px) auto; justify-content: start; }
+.flight-board .toolbar { grid-template-columns: minmax(0, 340px) minmax(140px, 210px) auto; justify-content: start; }
 .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .form-actions { grid-column: 1 / -1; }
 .field :is(input, select) { margin-top: 0; }
