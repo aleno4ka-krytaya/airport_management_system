@@ -28,6 +28,7 @@ const roleNames = {
 };
 
 const $ = (selector) => document.querySelector(selector);
+const expiredSessionMessage = "Сессия завершилась. Войдите снова.";
 
 
 // ============================================================
@@ -35,19 +36,29 @@ const $ = (selector) => document.querySelector(selector);
 // ============================================================
 
 async function api(path, opts = {}, responseType = "json") {
+    const requestToken = token;
     const headers = {
         "Content-Type": "application/json",
         ...(opts.headers || {})
     };
 
-    if (token) {
-        headers.Authorization = `Bearer ${token}`;
+    if (requestToken && path !== "/auth/login") {
+        headers.Authorization = `Bearer ${requestToken}`;
     }
 
     const response = await fetch(API + path, {
         ...opts,
         headers
     });
+
+    if (response.status === 401 && requestToken && path !== "/auth/login") {
+        if (requestToken === token) {
+            clearSession();
+            toast(expiredSessionMessage);
+            $("#login-form input").focus();
+        }
+        throw new Error(expiredSessionMessage);
+    }
 
     if (response.ok && responseType === "blob") {
         if (!response.headers.get("Content-Type")?.includes("application/pdf")) {
@@ -103,6 +114,18 @@ function setSession(data) {
     localStorage.setItem("airport_token", token);
     localStorage.setItem("airport_role", role);
     localStorage.setItem("airport_login", loginName);
+
+    refreshShell();
+}
+
+function clearSession() {
+    token = "";
+    role = "";
+    loginName = "Гость";
+
+    localStorage.removeItem("airport_token");
+    localStorage.removeItem("airport_role");
+    localStorage.removeItem("airport_login");
 
     refreshShell();
 }
@@ -1667,17 +1690,7 @@ $("#login-form").onsubmit = async (event) => {
     }
 };
 
-$("#logout").onclick = () => {
-    token = "";
-    role = "";
-    loginName = "Гость";
-
-    localStorage.removeItem("airport_token");
-    localStorage.removeItem("airport_role");
-    localStorage.removeItem("airport_login");
-
-    refreshShell();
-};
+$("#logout").onclick = clearSession;
 
 $("#nav").onclick = (event) => {
     const link = event.target.closest("[data-page]");
@@ -1703,3 +1716,9 @@ $("#clock").textContent = new Date().toLocaleDateString(
 );
 
 refreshShell();
+if (token) {
+    // Проверяем сохранённый вход даже на страницах с публичными данными.
+    api("/auth/me").catch(() => {
+        // API уже обрабатывает 401. При сетевой ошибке пользователь может повторить запрос.
+    });
+}
