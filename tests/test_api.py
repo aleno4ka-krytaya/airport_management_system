@@ -94,6 +94,16 @@ def test_passenger_books_and_checks_in_only_own_ticket(client):
     assert result.status_code == 200
     assert result.json()["seat_no"] == "12A"
     assert client.get("/tickets", headers=passenger).json()[0]["boarding_pass_code"] == result.json()["boarding_pass_code"]
+    agent = auth(client, "CHECKIN_AGENT")
+    ticket_option = next(row for row in client.get("/tickets", headers=agent).json() if row["id"] == ticket["ticket_id"])
+    assert ticket_option["ticket_no"] == booking.json()["ticket_no"]
+    assert ticket_option["passenger_name"] == PROFILE["full_name"]
+    assert ticket_option["flight_no"] == "SU001"
+    accepted = client.post("/baggage", headers=agent, json={
+        "ticket_id": str(ticket_option["id"]), "tag_no": "DEMO-BAG-001", "weight_kg": 17,
+    })
+    assert accepted.status_code == 201
+    assert client.get("/baggage", headers=passenger).json()[0]["tag_no"] == "DEMO-BAG-001"
     pdf = client.get(pdf_url, headers=passenger)
     assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
     assert pdf.headers["content-type"] == "application/pdf"

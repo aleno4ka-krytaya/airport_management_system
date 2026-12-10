@@ -288,13 +288,21 @@ def save_passenger_profile(data: PassengerProfileInput, response: Response, db: 
     return passenger_profile_view(passenger)
 
 
-@app.get("/tickets")
+@app.get("/tickets", summary="Список билетов с ФИО пассажира и номером рейса")
 def list_tickets(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN", "PASSENGER"))):
-    stmt = select(Ticket, BoardingPass.pass_code).outerjoin(BoardingPass, BoardingPass.ticket_id == Ticket.id)
+    stmt = (
+        select(Ticket, BoardingPass.pass_code, Passenger.full_name, Flight.flight_no)
+        .select_from(Ticket)
+        .outerjoin(BoardingPass, BoardingPass.ticket_id == Ticket.id)
+        .outerjoin(Passenger, Passenger.id == Ticket.passenger_id)
+        .outerjoin(Flight, Flight.id == Ticket.flight_id)
+        .order_by(Ticket.ticket_no)
+    )
     if user.role == "PASSENGER":
         stmt = stmt.join(PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id).where(PassengerAccount.user_id == user.id)
     return [{"id": t.id, "ticket_no": t.ticket_no, "passenger_id": t.passenger_id, "flight_id": t.flight_id, "seat_no": t.seat_no, "status": t.booking_status,
-             "boarding_pass_code": code} for t, code in db.execute(stmt)]
+             "boarding_pass_code": code, "passenger_name": name, "flight_no": flight_no}
+            for t, code, name, flight_no in db.execute(stmt)]
 
 
 def has_departed(flight: Flight) -> bool:

@@ -965,7 +965,11 @@ async function showPage(page) {
                 button.onclick = () => downloadPdf(button, `/tickets/${id}/boarding-pass/pdf`, `boarding-pass-${id}.pdf`);
             });
         } else if (page === "baggage") {
-            const rows = await api("/baggage");
+            const canAcceptBaggage = role === "CHECKIN_AGENT" || role === "DB_ADMIN";
+            const [rows, tickets] = await Promise.all([
+                api("/baggage"),
+                canAcceptBaggage ? api("/tickets") : []
+            ]);
 
             if (request !== pageRequest) return;
 
@@ -976,18 +980,20 @@ async function showPage(page) {
                     </div>
 
                     ${
-                        role !== "PASSENGER"
+                        canAcceptBaggage
                             ? `
                                 <form
                                     id="baggage-form"
                                     class="toolbar"
                                 >
-                                    <input
-                                        name="ticket_id"
-                                        type="number"
-                                        aria-label="ID билета" placeholder="ID билета"
-                                        required
-                                    >
+                                    <select name="ticket_id" aria-label="Билет пассажира" required ${tickets.length ? "" : "disabled"}>
+                                        <option value="">${tickets.length ? "Выберите билет" : "Нет билетов для приёма багажа"}</option>
+                                        ${tickets.map(ticket => `
+                                            <option value="${ticket.id}">
+                                                ${escapeHtml(ticket.ticket_no)} · ${escapeHtml(ticket.passenger_name || "—")} · ${escapeHtml(ticket.flight_no || "—")}
+                                            </option>
+                                        `).join("")}
+                                    </select>
 
                                     <input
                                         name="tag_no"
@@ -1003,7 +1009,7 @@ async function showPage(page) {
                                         required
                                     >
 
-                                    <button class="primary">
+                                    <button class="primary" ${tickets.length ? "" : "disabled"}>
                                         Принять багаж
                                     </button>
                                 </form>
