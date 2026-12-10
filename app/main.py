@@ -2,6 +2,7 @@ import os
 from datetime import datetime, timezone
 from io import BytesIO
 from pathlib import Path
+from uuid import uuid4
 from xml.sax.saxutils import escape
 
 from fastapi.responses import StreamingResponse
@@ -20,15 +21,17 @@ from reportlab.platypus import (
     Table,
     TableStyle,
 )
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, Request, Response, status
+from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.models import User, Airport, Airline, Aircraft, Flight, Passenger, Ticket, BoardingPass, Baggage, Inspection, Claim, FlightStatusHistory, AuditLog, Gate, Terminal
-from app.schemas import LoginInput, UserCreate, PassengerCreate, FlightCreate, CheckInInput, BaggageCreate, InspectionCreate, ClaimCreate
-from app.security import hash_password, verify_password, create_access_token, get_current_user, require_roles, ROLES
+from app.schemas import LoginInput, UserCreate, PassengerCreate, FlightCreate, CheckInInput, BaggageCreate, InspectionCreate, ClaimCreate, TicketBooking
+from app.security import hash_password, verify_password, create_access_token, get_current_user, require_roles, session_revision, ROLES
+from app.database_backups import MAX_BACKUP_SIZE, create_backup, restore_backup
 from app.audit import record
 from app.config import settings
 from app.models import PassengerAccount
@@ -48,10 +51,11 @@ def health():
 
 @app.post("/auth/login")
 def login(data: LoginInput, db: Session = Depends(get_db)):
+    revision = session_revision(db)
     user = db.scalar(select(User).where(User.login == data.login))
     if not user or not verify_password(data.password, user.password_hash) or not user.is_active:
         raise HTTPException(status_code=401, detail="Неверный логин или пароль")
-    return {"access_token": create_access_token(user), "token_type": "bearer", "role": user.role, "login": user.login}
+    return {"access_token": create_access_token(user, revision), "token_type": "bearer", "role": user.role, "login": user.login}
 
 @app.get("/auth/me")
 def me(user: User = Depends(get_current_user)):
@@ -239,22 +243,72 @@ def create_passenger(data: PassengerCreate, db: Session = Depends(get_db), user:
 
 @app.get("/tickets")
 def list_tickets(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN", "PASSENGER"))):
-    stmt = select(Ticket)
+    stmt = select(Ticket, BoardingPass.pass_code).outerjoin(BoardingPass, BoardingPass.ticket_id == Ticket.id)
     if user.role == "PASSENGER":
         stmt = stmt.join(PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id).where(PassengerAccount.user_id == user.id)
-    return [{"id": t.id, "ticket_no": t.ticket_no, "passenger_id": t.passenger_id, "flight_id": t.flight_id, "seat_no": t.seat_no, "status": t.booking_status} for t in db.scalars(stmt).all()]
+    return [{"id": t.id, "ticket_no": t.ticket_no, "passenger_id": t.passenger_id, "flight_id": t.flight_id, "seat_no": t.seat_no, "status": t.booking_status,
+             "boarding_pass_code": code} for t, code in db.execute(stmt)]
+
+
+def has_departed(flight: Flight) -> bool:
+    departure = flight.scheduled_departure
+    if departure.tzinfo is None:
+        departure = departure.replace(tzinfo=timezone.utc)
+    return departure <= datetime.now(timezone.utc)
+
+
+@app.post("/tickets", status_code=201)
+def book_ticket(data: TicketBooking, db: Session = Depends(get_db), user: User = Depends(require_roles("PASSENGER"))):
+    profile = db.get(PassengerAccount, user.id)
+    if profile is None:
+        raise HTTPException(409, "Попросите администратора привязать ваш профиль пассажира")
+    if data.travel_class not in {"ECONOMY", "BUSINESS"}:
+        raise HTTPException(422, "Неизвестный класс обслуживания")
+    flight = db.get(Flight, data.flight_id, with_for_update=True)
+    if flight is None:
+        raise HTTPException(404, "Рейс не найден")
+    if flight.status not in {"PLANNED", "CHECKIN_OPEN"} or has_departed(flight):
+        raise HTTPException(409, "Бронирование на этот рейс закрыто")
+    existing = select(Ticket).where(Ticket.flight_id == flight.id, Ticket.booking_status != "CANCELLED")
+    if db.scalar(existing.where(Ticket.passenger_id == profile.passenger_id)):
+        raise HTTPException(409, "У вас уже есть билет на этот рейс")
+    capacity = db.get(Aircraft, flight.aircraft_id).seat_capacity
+    if db.scalar(select(func.count()).select_from(existing.subquery())) >= capacity:
+        raise HTTPException(409, "Свободных мест нет")
+    ticket = Ticket(passenger_id=profile.passenger_id, flight_id=flight.id,
+                    ticket_no=f"TK-{uuid4().hex[:16].upper()}", travel_class=data.travel_class)
+    db.add(ticket)
+    db.flush()
+    record(db, user.id, "BOOK_TICKET", "ticket", ticket.id)
+    db.commit()
+    return {"id": ticket.id, "ticket_no": ticket.ticket_no}
 
 @app.post("/check-in")
-def check_in(data: CheckInInput, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN"))):
-    ticket = db.get(Ticket, data.ticket_id)
+def check_in(data: CheckInInput, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN", "PASSENGER"))):
+    ticket = db.get(Ticket, data.ticket_id, with_for_update=True)
     if not ticket: raise HTTPException(404, "Билет не найден")
+    if user.role == "PASSENGER":
+        profile = db.get(PassengerAccount, user.id)
+        if profile is None or profile.passenger_id != ticket.passenger_id:
+            raise HTTPException(404, "Билет не найден")
+        flight = db.get(Flight, ticket.flight_id, with_for_update=True)
+        if flight is None or flight.status != "CHECKIN_OPEN" or has_departed(flight):
+            raise HTTPException(409, "Онлайн-регистрация на этот рейс закрыта")
     if ticket.booking_status != "BOOKED": raise HTTPException(409, "Билет уже обработан")
-    if db.scalar(select(Ticket).where(Ticket.flight_id == ticket.flight_id, Ticket.seat_no == data.seat_no, Ticket.id != ticket.id)):
+    seat = data.seat_no.strip().upper()
+    if not seat:
+        raise HTTPException(422, "Укажите место")
+    if db.scalar(select(Ticket).where(Ticket.flight_id == ticket.flight_id, func.upper(Ticket.seat_no) == seat, Ticket.id != ticket.id)):
         raise HTTPException(409, "Место уже занято")
-    ticket.seat_no = data.seat_no; ticket.booking_status = "CHECKED_IN"
+    ticket.seat_no = seat; ticket.booking_status = "CHECKED_IN"
     bp = BoardingPass(ticket_id=ticket.id, pass_code=f"BP-{ticket.id}-{int(datetime.now().timestamp())}")
     db.add(bp); record(db, user.id, "CHECK_IN", "ticket", ticket.id)
-    db.commit(); db.refresh(bp)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Место уже занято или билет уже обработан") from None
+    db.refresh(bp)
     return {"ticket_id": ticket.id, "boarding_pass_code": bp.pass_code, "seat_no": ticket.seat_no}
 
 @app.post("/baggage", status_code=201)
@@ -624,6 +678,25 @@ def download_report_pdf(
                 'attachment; filename="airport_report.pdf"'
         }
     )
+
+@app.post("/admin/database/backup")
+def download_backup(db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    archive, filename = create_backup(db, user)
+    return Response(
+        archive, media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+@app.post("/admin/database/restore", status_code=204)
+async def upload_backup(request: Request, db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):
+    archive = bytearray()
+    async for chunk in request.stream():
+        if len(archive) + len(chunk) > MAX_BACKUP_SIZE:
+            raise HTTPException(413, "Размер копии превышает 12 МБ")
+        archive.extend(chunk)
+    await run_in_threadpool(restore_backup, db, user, bytes(archive))
+
 
 @app.get("/admin/users")
 def admin_users(db: Session = Depends(get_db), user: User = Depends(require_roles("DB_ADMIN"))):

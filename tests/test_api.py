@@ -1,6 +1,63 @@
 from tests.conftest import auth
+from datetime import datetime, timedelta, timezone
 from app.database import get_db
-from app.models import Baggage, Inspection, Passenger, Ticket
+from app.models import Aircraft, Baggage, Flight, Inspection, Passenger, PassengerAccount, Ticket
+
+
+def test_admin_backup_restore_and_session_invalidation(client):
+    admin = auth(client, "DB_ADMIN")
+    passenger = auth(client, "PASSENGER")
+    backup_url = "/admin/database/backup"
+    restore_url = "/admin/database/restore"
+    assert client.post(backup_url, headers=passenger).status_code == 403
+    snapshot = client.post(backup_url, headers=admin)
+    assert snapshot.status_code == 200 and snapshot.headers["cache-control"] == "no-store"
+    assert client.post(restore_url, headers=passenger, content=snapshot.content).status_code == 403
+    create = client.post("/admin/users", headers=admin, json={
+        "login": "afterbackup", "password": "Test-password-123", "role": "DISPATCHER",
+    })
+    assert create.status_code == 201
+    assert client.post(restore_url, headers=admin, content=snapshot.content + b"x").status_code == 422
+    assert any(row["login"] == "afterbackup" for row in client.get("/admin/users", headers=admin).json())
+    assert client.post(restore_url, headers=admin, content=snapshot.content).status_code == 204
+    assert client.get("/auth/me", headers=admin).status_code == 401
+    assert client.get("/auth/me", headers=passenger).status_code == 401
+    new_admin = auth(client, "DB_ADMIN")
+    assert all(row["login"] != "afterbackup" for row in client.get("/admin/users", headers=new_admin).json())
+    assert client.get("/admin/audit", headers=new_admin).json()[0]["action"] == "RESTORE_DATABASE"
+
+
+def test_passenger_books_and_checks_in_only_own_ticket(client):
+    passenger = auth(client, "PASSENGER")
+    departure = datetime.now(timezone.utc) + timedelta(days=1)
+    session = client.app.dependency_overrides[get_db]()
+    db = next(session)
+    try:
+        db.add_all([
+            Passenger(id=101, full_name="Учебный пассажир", passport_no="DEMO-101"),
+            PassengerAccount(user_id=5, passenger_id=101),
+            Aircraft(id=1, airline_id=1, registration_no="TEST-001", model="Учебный", seat_capacity=2,
+                     max_takeoff_mass_kg=1000),
+            Flight(id=1, aircraft_id=1, airline_id=1, departure_airport_id=1, arrival_airport_id=2,
+                   flight_no="SU001", destination="Казань", scheduled_departure=departure,
+                   scheduled_arrival=departure + timedelta(hours=2), status="PLANNED"),
+            Ticket(id=201, passenger_id=102, flight_id=1, ticket_no="T-102"),
+        ])
+        db.commit()
+    finally:
+        session.close()
+    booking = client.post("/tickets", headers=passenger, json={"flight_id": 1})
+    assert booking.status_code == 201
+    ticket = {"ticket_id": booking.json()["id"], "seat_no": "12a"}
+    assert client.post("/tickets", headers=passenger, json={"flight_id": 1}).status_code == 409
+    assert client.post("/check-in", headers=passenger, json={**ticket, "ticket_id": 201}).status_code == 404
+    assert client.post("/check-in", headers=passenger, json=ticket).status_code == 409
+    dispatcher = auth(client, "DISPATCHER")
+    assert client.patch("/flights/1/status?new_status=CHECKIN_OPEN", headers=dispatcher).status_code == 200
+    result = client.post("/check-in", headers=passenger, json=ticket)
+    assert result.status_code == 200
+    assert result.json()["seat_no"] == "12A"
+    assert client.get("/tickets", headers=passenger).json()[0]["boarding_pass_code"] == result.json()["boarding_pass_code"]
 
 
 def test_passenger_account_limits_access_to_linked_profile(client):

@@ -28,6 +28,11 @@ class FlightCreate(BaseModel):
     scheduled_departure: datetime
     scheduled_arrival: datetime
 
+class TicketBooking(BaseModel):
+    flight_id: int = Field(gt=0)
+    travel_class: str = "ECONOMY"
+
+
 class CheckInInput(BaseModel):
     ticket_id: int
     seat_no: str = Field(min_length=1, max_length=5)

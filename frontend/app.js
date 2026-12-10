@@ -60,6 +60,13 @@ async function api(path, opts = {}, responseType = "json") {
         throw new Error(expiredSessionMessage);
     }
 
+    if (response.ok && responseType === "backup") {
+        if (!response.headers.get("Content-Type")?.includes("application/octet-stream")) {
+            throw new Error("Сервер не вернул файл резервной копии");
+        }
+        return response.blob();
+    }
+
     if (response.ok && responseType === "blob") {
         if (!response.headers.get("Content-Type")?.includes("application/pdf")) {
             throw new Error("Сервер не вернул PDF. Обновите API и повторите попытку.");
@@ -745,6 +752,9 @@ async function showPage(page) {
                         </button>
                     </form>` : ""}
 
+                    <div class="toolbar">
+                        <input id="passenger-search" type="search" aria-label="Поиск пассажиров" placeholder="Поиск по ФИО или паспорту">
+                    </div>
                     <div id="passenger-table">
                         ${passengerTable(rows)}
                     </div>
@@ -752,6 +762,12 @@ async function showPage(page) {
             `;
 
             if ($("#passenger-form")) $("#passenger-form").onsubmit = submitPassenger;
+            $("#passenger-search").oninput = (event) => {
+                const query = event.target.value.trim().toLowerCase();
+                $("#passenger-table").innerHTML = passengerTable(rows.filter(passenger =>
+                    `${passenger.full_name} ${passenger.passport_no}`.toLowerCase().includes(query)
+                ));
+            };
 
         // ----------------------------------------------------
         // РЕГИСТРАЦИЯ НА РЕЙС
@@ -823,19 +839,69 @@ async function showPage(page) {
             const [tickets, flights] = await Promise.all([api("/tickets"), api("/flights")]);
             if (request !== pageRequest) return;
             const flightNumbers = new Map(flights.map(flight => [flight.id, flight.flight_no]));
+            const futureFlights = flights.filter(flight => Date.parse(flight.departure) > Date.now());
+            const bookable = futureFlights.filter(flight => ["PLANNED", "CHECKIN_OPEN"].includes(flight.status));
+            const openFlights = new Set(futureFlights.filter(flight => flight.status === "CHECKIN_OPEN").map(flight => flight.id));
+            const eligible = tickets.filter(ticket => ticket.status === "BOOKED" && openFlights.has(ticket.flight_id));
             content.innerHTML = `
                 <div class="panel">
+                    <h3>Бронирование билета</h3>
+                    <form id="book-ticket" class="toolbar">
+                        <select name="flight_id" aria-label="Рейс" required>
+                            <option value="">${bookable.length ? "Выберите рейс" : "Нет рейсов для бронирования"}</option>
+                            ${bookable.map(flight => `<option value="${flight.id}">
+                                ${escapeHtml(flight.flight_no)} · ${escapeHtml(flight.origin)} — ${escapeHtml(flight.destination)}
+                                · ${new Date(flight.departure).toLocaleString("ru-RU")}
+                            </option>`).join("")}
+                        </select>
+                        <select name="travel_class" aria-label="Класс обслуживания">
+                            <option value="ECONOMY">Эконом</option>
+                            <option value="BUSINESS">Бизнес</option>
+                        </select>
+                        <button class="primary" ${bookable.length ? "" : "disabled"}>Забронировать</button>
+                    </form>
+                    <p class="muted">Для бронирования администратор должен связать аккаунт с вашим профилем пассажира.</p>
+                </div>
+                <div class="panel">
                     <h3>Мои билеты</h3>
-                    ${table(["Номер билета", "Рейс", "Место", "Статус"], tickets.map(ticket => `
+                    ${eligible.length ? `
+                        <form id="online-checkin" class="toolbar">
+                            <select name="ticket_id" aria-label="Билет для онлайн-регистрации" required>
+                                <option value="">Выберите билет</option>
+                                ${eligible.map(ticket => `<option value="${ticket.id}">
+                                    ${escapeHtml(ticket.ticket_no)} · ${escapeHtml(flightNumbers.get(ticket.flight_id))}
+                                </option>`).join("")}
+                            </select>
+                            <input name="seat_no" placeholder="Место, например 12A" aria-label="Место" maxlength="5" required>
+                            <button class="primary">Зарегистрироваться</button>
+                        </form>
+                    ` : '<p class="muted">Онлайн-регистрация появится, когда диспетчер откроет регистрацию на ваш рейс.</p>'}
+                    ${table(["Номер билета", "Рейс", "Место", "Статус", "Посадочный талон"], tickets.map(ticket => `
                         <tr>
                             <td>${escapeHtml(ticket.ticket_no)}</td>
                             <td>${escapeHtml(flightNumbers.get(ticket.flight_id) ?? "—")}</td>
                             <td>${escapeHtml(ticket.seat_no ?? "—")}</td>
                             <td>${status(ticket.status)}</td>
+                            <td>${escapeHtml(ticket.boarding_pass_code || "—")}</td>
                         </tr>
                     `))}
                 </div>
             `;
+            $("#book-ticket").onsubmit = async (event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const button = form.querySelector("button");
+                button.disabled = true;
+                try {
+                    await formPost(form, "/tickets");
+                } catch (error) {
+                    toast(error.message);
+                } finally {
+                    button.disabled = false;
+                }
+            };
+            const onlineCheckin = $("#online-checkin");
+            if (onlineCheckin) onlineCheckin.onsubmit = submitCheckin;
         } else if (page === "baggage") {
             const rows = await api("/baggage");
 
@@ -978,15 +1044,15 @@ async function showPage(page) {
                         </button>
                     </form>
 
-                    <label class="field">
-                        Фильтр журнала по результату
-                        <select id="inspection-result-filter">
+                    <div class="toolbar">
+                        <input id="inspection-search" type="search" aria-label="Поиск досмотров" placeholder="Поиск по пассажиру или рейсу">
+                        <select id="inspection-result-filter" aria-label="Фильтр журнала по результату">
                             <option value="">Все результаты</option>
                             ${["PASSED", "REJECTED", "SECONDARY_CHECK"].map(value => `
                                 <option value="${value}">${statusLabel(value)}</option>
                             `).join("")}
                         </select>
-                    </label>
+                    </div>
 
                     ${table(
                         [
@@ -1023,11 +1089,17 @@ async function showPage(page) {
 
             $("#inspection-form").onsubmit = submitInspection;
             const resultFilter = $("#inspection-result-filter");
-            resultFilter.onchange = () => {
+            const inspectionSearch = $("#inspection-search");
+            const filterInspections = () => {
+                const query = inspectionSearch.value.trim().toLowerCase();
                 content.querySelectorAll("[data-inspection-result]").forEach(row => {
-                    row.hidden = !!resultFilter.value && row.dataset.inspectionResult !== resultFilter.value;
+                    const matchStatus = !resultFilter.value || row.dataset.inspectionResult === resultFilter.value;
+                    const matchSearch = `${row.cells[1].textContent} ${row.cells[2].textContent}`.toLowerCase().includes(query);
+                    row.hidden = !matchStatus || !matchSearch;
                 });
             };
+            resultFilter.onchange = filterInspections;
+            inspectionSearch.oninput = filterInspections;
             content.querySelectorAll("[data-delete-inspection]").forEach((button) => {
                 button.onclick = async () => {
                     const id = button.dataset.deleteInspection;
@@ -1084,6 +1156,25 @@ async function showPage(page) {
                         </button>
                     </form>
 
+                    ${role === "CHECKIN_AGENT" && rows.length ? `
+                        <h3>Обработка претензии</h3>
+                        <form id="claim-update" class="toolbar">
+                            <select name="claim_id" aria-label="Претензия" required>
+                                <option value="">Выберите претензию</option>
+                                ${rows.map(claim => `<option value="${claim.id}">
+                                    №${claim.id} · ${escapeHtml(statusLabel(claim.type))}
+                                </option>`).join("")}
+                            </select>
+                            <select name="new_status" aria-label="Новый статус претензии">
+                                ${["REVIEW", "APPROVED", "REJECTED", "PAID"].map(value =>
+                                    `<option value="${value}">${statusLabel(value)}</option>`).join("")}
+                            </select>
+                            <input name="compensation" type="number" min="0" max="9999999999.99" step="0.01"
+                                placeholder="Компенсация" aria-label="Компенсация" required>
+                            <button class="primary">Сохранить</button>
+                        </form>
+                    ` : ""}
+
                     ${table(
                         [
                             "ID",
@@ -1108,6 +1199,29 @@ async function showPage(page) {
             `;
 
             $("#claim-form").onsubmit = submitClaim;
+            const claimUpdate = $("#claim-update");
+            if (claimUpdate) {
+                claimUpdate.elements.claim_id.onchange = () => {
+                    const selected = rows.find(claim => String(claim.id) === claimUpdate.elements.claim_id.value);
+                    claimUpdate.elements.compensation.value = selected?.compensation ?? "";
+                };
+                claimUpdate.onsubmit = async (event) => {
+                    event.preventDefault();
+                    const form = event.currentTarget;
+                    const {claim_id, ...params} = Object.fromEntries(new FormData(form));
+                    const button = form.querySelector("button");
+                    button.disabled = true;
+                    try {
+                        await api(`/claims/${claim_id}?${new URLSearchParams(params)}`, { method: "PATCH" });
+                        toast("Претензия обновлена");
+                        if (form.isConnected) showPage("claims");
+                    } catch (error) {
+                        toast(error.message);
+                    } finally {
+                        button.disabled = false;
+                    }
+                };
+            }
 
         // ----------------------------------------------------
         // АНАЛИТИКА
@@ -1235,6 +1349,21 @@ async function showPage(page) {
                 </div>
 
                 <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h3>Резервное копирование и восстановление</h3>
+                            <p>Копия содержит данные базы, в том числе учётные записи и аудит. Храните её в закрытом месте.</p>
+                        </div>
+                        <button class="primary" type="button" id="backup-download">Скачать копию</button>
+                    </div>
+                    <form id="backup-restore" class="toolbar">
+                        <input type="file" name="archive" accept=".airport-backup" aria-label="Файл резервной копии" required>
+                        <button class="outline">Восстановить данные</button>
+                    </form>
+                    <p class="muted">Восстановление заменит текущие данные выбранной копией и завершит все сеансы.</p>
+                </div>
+
+                <div class="panel">
                     <h3>Журнал аудита</h3>
 
                     ${table(
@@ -1265,6 +1394,8 @@ async function showPage(page) {
             `;
 
             const userForm = $("#user-form");
+            $("#backup-download").onclick = downloadDatabaseBackup;
+            $("#backup-restore").onsubmit = restoreDatabaseBackup;
             const roleField = userForm.elements.role;
             const passengerField = userForm.elements.passenger_id;
             roleField.onchange = () => {
@@ -1583,7 +1714,7 @@ async function submitCheckin(event) {
             result.boarding_pass_code
         );
 
-        if (form.isConnected) showPage("checkin");
+        if (form.isConnected) showPage(role === "PASSENGER" ? "tickets" : "checkin");
 
     } catch (error) {
         toast(error.message);
@@ -1641,6 +1772,49 @@ async function submitUser(event) {
     }
 }
 
+async function downloadDatabaseBackup(event) {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+        const archive = await api("/admin/database/backup", { method: "POST" }, "backup");
+        const url = URL.createObjectURL(archive);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = `airport-${new Date().toISOString().replaceAll(":", "-")}.airport-backup`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        toast("Резервная копия скачана");
+    } catch (error) {
+        toast(error.message);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function restoreDatabaseBackup(event) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const file = form.elements.archive.files[0];
+    if (!file) return;
+    if (file.size > 12 * 1024 * 1024) {
+        toast("Размер копии превышает 12 МБ");
+        return;
+    }
+    if (!window.confirm(`Восстановить базу из файла «${file.name}»? Изменения после создания копии будут потеряны. Все пользователи должны будут войти снова.`)) return;
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+        await api("/admin/database/restore", {
+            method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file
+        });
+        clearSession();
+        toast("База восстановлена. Войдите снова");
+    } catch (error) {
+        toast(error.message);
+    } finally {
+        button.disabled = false;
+    }
+}
 async function downloadReport(event) {
     const button = event.currentTarget;
     button.disabled = true;
