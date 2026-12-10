@@ -1,5 +1,5 @@
 from datetime import datetime
-from pydantic import BaseModel, ConfigDict, Field, EmailStr
+from pydantic import BaseModel, ConfigDict, Field, EmailStr, field_validator
 
 class LoginInput(BaseModel):
     login: str = Field(min_length=3, max_length=60)
@@ -16,6 +16,22 @@ class PassengerCreate(BaseModel):
     passport_no: str = Field(min_length=5, max_length=30)
     email: EmailStr | None = None
     phone: str | None = None
+
+
+class PassengerProfileInput(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    full_name: str = Field(min_length=3, max_length=160)
+    email: EmailStr = Field(max_length=120)
+    phone: str = Field(min_length=7, max_length=30, pattern=r"^\+?[0-9() .-]+$")
+    passport_no: str = Field(min_length=5, max_length=30)
+
+    @field_validator("phone")
+    @classmethod
+    def validate_phone(cls, value: str) -> str:
+        if not 7 <= sum(char.isdigit() for char in value) <= 15:
+            raise ValueError("Укажите телефон с 7–15 цифрами")
+        return value
 
 class FlightCreate(BaseModel):
     airline_id: int

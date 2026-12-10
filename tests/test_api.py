@@ -4,6 +4,38 @@ from app.database import get_db
 from app.models import Aircraft, Baggage, Flight, Inspection, Passenger, PassengerAccount, Ticket
 
 
+PROFILE = {
+    "full_name": "Учебный Пассажир",
+    "email": "passenger@example.org",
+    "phone": "+7 (900) 000-00-01",
+    "passport_no": "DEMO-101",
+}
+
+
+def test_passenger_manages_only_own_profile(client):
+    passenger = auth(client, "PASSENGER")
+    dispatcher = auth(client, "DISPATCHER")
+    url = "/passenger/profile"
+    assert client.get(url, headers=passenger).json()["complete"] is False
+    assert client.get(url, headers=dispatcher).status_code == 403
+    assert client.put(url, headers=passenger, json={**PROFILE, "phone": "........"}).status_code == 422
+    assert client.put(url, headers=passenger, json=PROFILE).json() == {**PROFILE, "complete": True}
+
+    admin = auth(client, "DB_ADMIN")
+    created = client.post("/admin/users", headers=admin, json={
+        "login": "another", "password": "Password123!", "role": "PASSENGER",
+    })
+    assert created.status_code == 201
+    login = client.post("/auth/login", json={"login": "another", "password": "Password123!"})
+    another = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.put(url, headers=another, json=PROFILE).status_code == 409
+    assert client.get(url, headers=another).json()["passport_no"] == ""
+
+    updated = {**PROFILE, "email": "updated@example.org"}
+    assert client.put(url, headers=passenger, json=updated).json() == {**updated, "complete": True}
+    assert client.get(url, headers=passenger).json()["email"] == updated["email"]
+
+
 def test_admin_backup_restore_and_session_invalidation(client):
     admin = auth(client, "DB_ADMIN")
     passenger = auth(client, "PASSENGER")
@@ -51,9 +83,10 @@ def test_passenger_books_and_checks_in_only_own_ticket(client):
     ticket = {"ticket_id": booking.json()["id"], "seat_no": "12a"}
     assert client.post("/tickets", headers=passenger, json={"flight_id": 1}).status_code == 409
     assert client.post("/check-in", headers=passenger, json={**ticket, "ticket_id": 201}).status_code == 404
-    assert client.post("/check-in", headers=passenger, json=ticket).status_code == 409
     dispatcher = auth(client, "DISPATCHER")
     assert client.patch("/flights/1/status?new_status=CHECKIN_OPEN", headers=dispatcher).status_code == 200
+    assert client.post("/check-in", headers=passenger, json=ticket).status_code == 422
+    assert client.put("/passenger/profile", headers=passenger, json=PROFILE).status_code == 200
     result = client.post("/check-in", headers=passenger, json=ticket)
     assert result.status_code == 200
     assert result.json()["seat_no"] == "12A"

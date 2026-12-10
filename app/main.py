@@ -24,12 +24,13 @@ from reportlab.platypus import (
 from fastapi import FastAPI, Depends, HTTPException, Request, Response, status
 from starlette.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import ValidationError
 from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from app.database import Base, engine, get_db
 from app.models import User, Airport, Airline, Aircraft, Flight, Passenger, Ticket, BoardingPass, Baggage, Inspection, Claim, FlightStatusHistory, AuditLog, Gate, Terminal
-from app.schemas import LoginInput, UserCreate, PassengerCreate, FlightCreate, CheckInInput, BaggageCreate, InspectionCreate, ClaimCreate, TicketBooking
+from app.schemas import LoginInput, UserCreate, PassengerCreate, PassengerProfileInput, FlightCreate, CheckInInput, BaggageCreate, InspectionCreate, ClaimCreate, TicketBooking
 from app.security import hash_password, verify_password, create_access_token, get_current_user, require_roles, session_revision, ROLES
 from app.database_backups import MAX_BACKUP_SIZE, create_backup, restore_backup
 from app.audit import record
@@ -41,7 +42,7 @@ app = FastAPI(title="Airport Management System", version="1.0.0", description="�
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.cors_origin.rstrip("/")] if settings.cors_origin else [],
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -241,6 +242,49 @@ def create_passenger(data: PassengerCreate, db: Session = Depends(get_db), user:
     record(db, user.id, "CREATE", "passenger", p.id); db.commit(); db.refresh(p)
     return {"id": p.id, "full_name": p.full_name}
 
+def passenger_profile_view(passenger: Passenger | None):
+    data = {
+        field: getattr(passenger, field, None) or ""
+        for field in PassengerProfileInput.model_fields
+    }
+    try:
+        PassengerProfileInput.model_validate(data)
+    except ValidationError:
+        return {**data, "complete": False}
+    return {**data, "complete": True}
+
+
+@app.get("/passenger/profile")
+def get_passenger_profile(response: Response, db: Session = Depends(get_db), user: User = Depends(require_roles("PASSENGER"))):
+    link = db.get(PassengerAccount, user.id)
+    passenger = db.get(Passenger, link.passenger_id) if link else None
+    response.headers["Cache-Control"] = "no-store"
+    return passenger_profile_view(passenger)
+
+
+@app.put("/passenger/profile")
+def save_passenger_profile(data: PassengerProfileInput, response: Response, db: Session = Depends(get_db), user: User = Depends(require_roles("PASSENGER"))):
+    db.get(User, user.id, with_for_update=True)
+    link = db.get(PassengerAccount, user.id)
+    try:
+        if link is None:
+            passenger = Passenger(**data.model_dump())
+            db.add(passenger)
+            db.flush()
+            db.add(PassengerAccount(user_id=user.id, passenger_id=passenger.id))
+        else:
+            passenger = db.get(Passenger, link.passenger_id, with_for_update=True)
+            for field, value in data.model_dump().items():
+                setattr(passenger, field, value)
+        record(db, user.id, "SAVE_PASSENGER_PROFILE", "passenger", passenger.id)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Паспорт уже указан в другой записи. Если билет оформлен ранее, попросите администратора привязать ваш профиль.") from None
+    response.headers["Cache-Control"] = "no-store"
+    return passenger_profile_view(passenger)
+
+
 @app.get("/tickets")
 def list_tickets(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN", "PASSENGER"))):
     stmt = select(Ticket, BoardingPass.pass_code).outerjoin(BoardingPass, BoardingPass.ticket_id == Ticket.id)
@@ -261,7 +305,7 @@ def has_departed(flight: Flight) -> bool:
 def book_ticket(data: TicketBooking, db: Session = Depends(get_db), user: User = Depends(require_roles("PASSENGER"))):
     profile = db.get(PassengerAccount, user.id)
     if profile is None:
-        raise HTTPException(409, "Попросите администратора привязать ваш профиль пассажира")
+        raise HTTPException(409, "Перед бронированием заполните личный кабинет")
     if data.travel_class not in {"ECONOMY", "BUSINESS"}:
         raise HTTPException(422, "Неизвестный класс обслуживания")
     flight = db.get(Flight, data.flight_id, with_for_update=True)
@@ -291,6 +335,8 @@ def check_in(data: CheckInInput, db: Session = Depends(get_db), user: User = Dep
         profile = db.get(PassengerAccount, user.id)
         if profile is None or profile.passenger_id != ticket.passenger_id:
             raise HTTPException(404, "Билет не найден")
+        if not passenger_profile_view(db.get(Passenger, profile.passenger_id))["complete"]:
+            raise HTTPException(422, "Перед онлайн-регистрацией заполните ФИО, почту, телефон и паспорт в личном кабинете")
         flight = db.get(Flight, ticket.flight_id, with_for_update=True)
         if flight is None or flight.status != "CHECKIN_OPEN" or has_departed(flight):
             raise HTTPException(409, "Онлайн-регистрация на этот рейс закрыта")

@@ -12,6 +12,7 @@ const titles = {
     passengers: "Пассажиры",
     checkin: "Регистрация пассажиров",
     tickets: "Мои билеты",
+    profile: "Личный кабинет",
     baggage: "Багаж",
     security: "Досмотр безопасности",
     claims: "Претензии по багажу",
@@ -238,6 +239,7 @@ async function showPage(page) {
         "passengers",
         "checkin",
         "tickets",
+        "profile",
         "baggage",
         "security",
         "claims",
@@ -835,8 +837,57 @@ async function showPage(page) {
         // БАГАЖ
         // ----------------------------------------------------
 
+        } else if (page === "profile") {
+            const profile = await api("/passenger/profile");
+            if (request !== pageRequest) return;
+            content.innerHTML = `
+                <div class="panel">
+                    <div class="panel-head">
+                        <div>
+                            <h3>Данные пассажира</h3>
+                            <p>Эти сведения нужны для онлайн-регистрации на рейс. Для учебного проекта используйте тестовые данные.</p>
+                        </div>
+                    </div>
+                    <form id="passenger-profile-form" class="field-grid">
+                        <label class="field">ФИО
+                            <input name="full_name" value="${escapeHtml(profile.full_name)}" autocomplete="name" minlength="3" maxlength="160" required>
+                        </label>
+                        <label class="field">Электронная почта
+                            <input type="email" name="email" value="${escapeHtml(profile.email)}" autocomplete="email" maxlength="120" required>
+                        </label>
+                        <label class="field">Телефон
+                            <input type="tel" name="phone" value="${escapeHtml(profile.phone)}" autocomplete="tel" minlength="7" maxlength="30" required>
+                        </label>
+                        <label class="field">Серия и номер паспорта
+                            <input name="passport_no" value="${escapeHtml(profile.passport_no)}" autocomplete="off" minlength="5" maxlength="30" required>
+                        </label>
+                        <div class="form-actions">
+                            <button class="primary">Сохранить данные</button>
+                        </div>
+                    </form>
+                </div>
+            `;
+            $("#passenger-profile-form").onsubmit = async (event) => {
+                event.preventDefault();
+                const form = event.currentTarget;
+                const button = form.querySelector("button");
+                button.disabled = true;
+                try {
+                    await api("/passenger/profile", {
+                        method: "PUT",
+                        body: JSON.stringify(Object.fromEntries(new FormData(form)))
+                    });
+                    toast("Данные пассажира сохранены");
+                } catch (error) {
+                    toast(error.message);
+                } finally {
+                    button.disabled = false;
+                }
+            };
         } else if (page === "tickets") {
-            const [tickets, flights] = await Promise.all([api("/tickets"), api("/flights")]);
+            const [tickets, flights, profile] = await Promise.all([
+                api("/tickets"), api("/flights"), api("/passenger/profile")
+            ]);
             if (request !== pageRequest) return;
             const flightNumbers = new Map(flights.map(flight => [flight.id, flight.flight_no]));
             const futureFlights = flights.filter(flight => Date.parse(flight.departure) > Date.now());
@@ -860,11 +911,13 @@ async function showPage(page) {
                         </select>
                         <button class="primary" ${bookable.length ? "" : "disabled"}>Забронировать</button>
                     </form>
-                    <p class="muted">Для бронирования администратор должен связать аккаунт с вашим профилем пассажира.</p>
                 </div>
                 <div class="panel">
                     <h3>Мои билеты</h3>
-                    ${eligible.length ? `
+                    ${!profile.complete ? `
+                        <p class="muted">Для онлайн-регистрации укажите ФИО, почту, телефон и паспорт.</p>
+                        <button class="outline" type="button" id="open-passenger-profile">Заполнить личный кабинет</button>
+                    ` : eligible.length ? `
                         <form id="online-checkin" class="toolbar">
                             <select name="ticket_id" aria-label="Билет для онлайн-регистрации" required>
                                 <option value="">Выберите билет</option>
@@ -902,6 +955,8 @@ async function showPage(page) {
             };
             const onlineCheckin = $("#online-checkin");
             if (onlineCheckin) onlineCheckin.onsubmit = submitCheckin;
+            const openProfile = $("#open-passenger-profile");
+            if (openProfile) openProfile.onclick = () => showPage("profile");
         } else if (page === "baggage") {
             const rows = await api("/baggage");
 
