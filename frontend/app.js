@@ -935,7 +935,10 @@ async function showPage(page) {
                             <td>${escapeHtml(flightNumbers.get(ticket.flight_id) ?? "—")}</td>
                             <td>${escapeHtml(ticket.seat_no ?? "—")}</td>
                             <td>${status(ticket.status)}</td>
-                            <td>${escapeHtml(ticket.boarding_pass_code || "—")}</td>
+                            <td>${ticket.boarding_pass_code && ["CHECKED_IN", "BOARDED"].includes(ticket.status) ? `
+                                <span>${escapeHtml(ticket.boarding_pass_code)}</span>
+                                <button class="outline" type="button" data-boarding-pass="${ticket.id}">Скачать PDF</button>
+                            ` : "—"}</td>
                         </tr>
                     `))}
                 </div>
@@ -957,6 +960,10 @@ async function showPage(page) {
             if (onlineCheckin) onlineCheckin.onsubmit = submitCheckin;
             const openProfile = $("#open-passenger-profile");
             if (openProfile) openProfile.onclick = () => showPage("profile");
+            content.querySelectorAll("[data-boarding-pass]").forEach((button) => {
+                const id = button.dataset.boardingPass;
+                button.onclick = () => downloadPdf(button, `/tickets/${id}/boarding-pass/pdf`, `boarding-pass-${id}.pdf`);
+            });
         } else if (page === "baggage") {
             const rows = await api("/baggage");
 
@@ -1870,17 +1877,21 @@ async function restoreDatabaseBackup(event) {
         button.disabled = false;
     }
 }
-async function downloadReport(event) {
-    const button = event.currentTarget;
+function downloadReport(event) {
+    return downloadPdf(event.currentTarget, "/reports/pdf", "airport_report.pdf");
+}
+
+async function downloadPdf(button, path, filename) {
+    const label = button.textContent;
     button.disabled = true;
-    button.textContent = "Формируем отчёт…";
+    button.textContent = "Формируем PDF…";
 
     try {
-        const pdf = await api("/reports/pdf", {}, "blob");
+        const pdf = await api(path, {}, "blob");
         const url = URL.createObjectURL(pdf);
         const link = document.createElement("a");
         link.href = url;
-        link.download = "airport_report.pdf";
+        link.download = filename;
         document.body.append(link);
         link.click();
         link.remove();
@@ -1889,7 +1900,7 @@ async function downloadReport(event) {
         toast(error.message);
     } finally {
         button.disabled = false;
-        button.textContent = "Скачать PDF";
+        button.textContent = label;
     }
 }
 

@@ -1,7 +1,7 @@
 from tests.conftest import auth
 from datetime import datetime, timedelta, timezone
 from app.database import get_db
-from app.models import Aircraft, Baggage, Flight, Inspection, Passenger, PassengerAccount, Ticket
+from app.models import Aircraft, Airport, Baggage, Flight, Inspection, Passenger, PassengerAccount, Ticket
 
 
 PROFILE = {
@@ -66,6 +66,7 @@ def test_passenger_books_and_checks_in_only_own_ticket(client):
     db = next(session)
     try:
         db.add_all([
+            Airport(id=1, iata_code="SVO", name="Шереметьево", city="Москва"),
             Passenger(id=101, full_name="Учебный пассажир", passport_no="DEMO-101"),
             PassengerAccount(user_id=5, passenger_id=101),
             Aircraft(id=1, airline_id=1, registration_no="TEST-001", model="Учебный", seat_capacity=2,
@@ -81,6 +82,8 @@ def test_passenger_books_and_checks_in_only_own_ticket(client):
     booking = client.post("/tickets", headers=passenger, json={"flight_id": 1})
     assert booking.status_code == 201
     ticket = {"ticket_id": booking.json()["id"], "seat_no": "12a"}
+    pdf_url = f"/tickets/{ticket['ticket_id']}/boarding-pass/pdf"
+    assert client.get(pdf_url, headers=passenger).status_code == 404
     assert client.post("/tickets", headers=passenger, json={"flight_id": 1}).status_code == 409
     assert client.post("/check-in", headers=passenger, json={**ticket, "ticket_id": 201}).status_code == 404
     dispatcher = auth(client, "DISPATCHER")
@@ -91,6 +94,18 @@ def test_passenger_books_and_checks_in_only_own_ticket(client):
     assert result.status_code == 200
     assert result.json()["seat_no"] == "12A"
     assert client.get("/tickets", headers=passenger).json()[0]["boarding_pass_code"] == result.json()["boarding_pass_code"]
+    pdf = client.get(pdf_url, headers=passenger)
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF-")
+    assert pdf.headers["content-type"] == "application/pdf"
+    assert pdf.headers["cache-control"] == "no-store"
+    assert client.get(pdf_url, headers=dispatcher).status_code == 403
+    admin = auth(client, "DB_ADMIN")
+    assert client.post("/admin/users", headers=admin, json={
+        "login": "otherpdf", "password": "Password123!", "role": "PASSENGER",
+    }).status_code == 201
+    login = client.post("/auth/login", json={"login": "otherpdf", "password": "Password123!"})
+    other = {"Authorization": f"Bearer {login.json()['access_token']}"}
+    assert client.get(pdf_url, headers=other).status_code == 404
 
 
 def test_passenger_account_limits_access_to_linked_profile(client):

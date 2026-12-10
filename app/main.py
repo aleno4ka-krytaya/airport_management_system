@@ -4,12 +4,13 @@ from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi.responses import StreamingResponse
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
-from reportlab.lib.pagesizes import A4, landscape
+from reportlab.lib.pagesizes import A4, A5, landscape
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
@@ -327,6 +328,71 @@ def book_ticket(data: TicketBooking, db: Session = Depends(get_db), user: User =
     db.commit()
     return {"id": ticket.id, "ticket_no": ticket.ticket_no}
 
+@app.get("/tickets/{ticket_id}/boarding-pass/pdf")
+def download_boarding_pass(ticket_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("PASSENGER"))):
+    row = db.execute(
+        select(Ticket, Passenger, Flight, BoardingPass, Airport.timezone)
+        .select_from(Ticket)
+        .join(Passenger, Passenger.id == Ticket.passenger_id)
+        .join(PassengerAccount, PassengerAccount.passenger_id == Passenger.id)
+        .join(Flight, Flight.id == Ticket.flight_id)
+        .join(Airport, Airport.id == Flight.departure_airport_id)
+        .join(BoardingPass, BoardingPass.ticket_id == Ticket.id)
+        .where(
+            PassengerAccount.user_id == user.id,
+            Ticket.id == ticket_id,
+            Ticket.booking_status.in_(("CHECKED_IN", "BOARDED")),
+        )
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(404, "Посадочный талон не найден")
+    ticket, passenger, flight, boarding_pass, timezone_name = row
+    departure = flight.scheduled_departure
+    if departure.tzinfo is None:
+        departure = departure.replace(tzinfo=timezone.utc)
+    try:
+        departure = departure.astimezone(ZoneInfo(timezone_name))
+    except ZoneInfoNotFoundError:
+        departure = departure.astimezone(timezone.utc)
+    offset = departure.strftime("%z")
+    ensure_pdf_font()
+    buffer = BytesIO()
+    blue = colors.HexColor("#183653")
+    normal = ParagraphStyle("PassText", fontName="AirportReport", fontSize=11, leading=16, textColor=blue)
+    heading = ParagraphStyle("PassHeading", parent=normal, fontSize=22, leading=27, spaceAfter=12)
+    fields = [
+        ("Пассажир", passenger.full_name),
+        ("Рейс", flight.flight_no),
+        ("Маршрут", f"{flight.origin} → {flight.destination}"),
+        ("Вылет", f"{departure:%d.%m.%Y %H:%M} (UTC{offset[:3]}:{offset[3:]})"),
+        ("Место", ticket.seat_no or "—"),
+        ("Билет", ticket.ticket_no),
+        ("Код талона", boarding_pass.pass_code),
+    ]
+    details = Table(
+        [[Paragraph(label, normal), Paragraph(escape(value), normal)] for label, value in fields],
+        colWidths=[33 * mm, 86 * mm],
+    )
+    details.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("TOPPADDING", (0, 0), (-1, -1), 9),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+        ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.HexColor("#eef4fa"), colors.white]),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#dceaf7")),
+    ]))
+    SimpleDocTemplate(
+        buffer, pagesize=A5, leftMargin=12 * mm, rightMargin=12 * mm,
+        topMargin=16 * mm, bottomMargin=12 * mm,
+    ).build([Paragraph("Посадочный талон", heading), details])
+    return Response(
+        buffer.getvalue(), media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'attachment; filename="boarding-pass-{ticket.id}.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
 @app.post("/check-in")
 def check_in(data: CheckInInput, db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "DB_ADMIN", "PASSENGER"))):
     ticket = db.get(Ticket, data.ticket_id, with_for_update=True)
@@ -455,6 +521,18 @@ def report_summary(db: Session = Depends(get_db), user: User = Depends(require_r
             "baggage": db.scalar(select(func.count()).select_from(Baggage)) or 0,
             "claims": db.scalar(select(func.count()).select_from(Claim)) or 0}
 
+def ensure_pdf_font():
+    if "AirportReport" not in pdfmetrics.getRegisteredFontNames():
+        font_paths = [
+            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+            Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
+        ]
+        font_path = next((path for path in font_paths if path.is_file()), None)
+        if font_path is None:
+            raise HTTPException(500, "Не найден кириллический шрифт для PDF")
+        pdfmetrics.registerFont(TTFont("AirportReport", str(font_path)))
+
+
 @app.get("/reports/pdf")
 def download_report_pdf(
     db: Session = Depends(get_db),
@@ -465,16 +543,7 @@ def download_report_pdf(
         "DB_ADMIN"
     ))
 ):
-    if "AirportReport" not in pdfmetrics.getRegisteredFontNames():
-        font_paths = [
-            Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-            Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf",
-        ]
-        font_path = next((path for path in font_paths if path.is_file()), None)
-        if font_path is None:
-            raise HTTPException(500, "Не найден кириллический шрифт для отчёта")
-        pdfmetrics.registerFont(TTFont("AirportReport", str(font_path)))
-
+    ensure_pdf_font()
     flight_status_labels = {
         "PLANNED": "По расписанию",
         "CHECKIN_OPEN": "Регистрация",
