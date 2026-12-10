@@ -445,14 +445,15 @@ def add_baggage(data: BaggageCreate, db: Session = Depends(get_db), user: User =
     record(db, user.id, "CREATE", "baggage", b.id); db.commit()
     return {"id": b.id, "tag_no": b.tag_no, "status": b.status}
 
-@app.get("/baggage")
+@app.get("/baggage", summary="Список багажа с номерами бирок и билетов")
 def list_baggage(db: Session = Depends(get_db), user: User = Depends(require_roles("CHECKIN_AGENT", "PASSENGER", "DB_ADMIN"))):
-    stmt = select(Baggage)
+    stmt = select(Baggage, Ticket.ticket_no).join(Ticket, Baggage.ticket_id == Ticket.id).order_by(Baggage.tag_no)
     if user.role == "PASSENGER":
-        stmt = stmt.join(Ticket, Baggage.ticket_id == Ticket.id).join(
+        stmt = stmt.join(
             PassengerAccount, PassengerAccount.passenger_id == Ticket.passenger_id
         ).where(PassengerAccount.user_id == user.id)
-    return [{"id": b.id, "ticket_id": b.ticket_id, "tag_no": b.tag_no, "weight_kg": float(b.weight_kg), "status": b.status} for b in db.scalars(stmt).all()]
+    return [{"id": b.id, "ticket_id": b.ticket_id, "ticket_no": ticket_no, "tag_no": b.tag_no,
+             "weight_kg": float(b.weight_kg), "status": b.status} for b, ticket_no in db.execute(stmt)]
 
 @app.post("/inspections", status_code=201)
 def create_inspection(data: InspectionCreate, db: Session = Depends(get_db), user: User = Depends(require_roles("SECURITY_INSPECTOR", "DB_ADMIN"))):

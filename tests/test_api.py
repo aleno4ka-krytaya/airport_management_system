@@ -141,11 +141,14 @@ def test_passenger_account_limits_access_to_linked_profile(client):
     assert client.get("/tickets", headers=passenger).json() == []
     assert client.patch(url, headers=admin).json() == {"passenger_id": 101}
     assert [row["id"] for row in client.get("/tickets", headers=passenger).json()] == [201]
-    assert [row["id"] for row in client.get("/baggage", headers=passenger).json()] == [301]
+    baggage = client.get("/baggage", headers=passenger).json()
+    assert [(row["id"], row["tag_no"], row["ticket_no"]) for row in baggage] == [(301, "B-101", "T-101")]
+    agent = auth(client, "CHECKIN_AGENT")
+    assert {row["ticket_no"] for row in client.get("/baggage", headers=agent).json()} == {"T-101", "T-102"}
 
     claim = {"claim_type": "DELAYED", "description": "Учебное обращение"}
     assert client.post("/claims", headers=passenger, json={**claim, "baggage_id": 302}).status_code == 404
-    assert client.post("/claims", headers=passenger, json={**claim, "baggage_id": 301}).status_code == 201
+    assert client.post("/claims", headers=passenger, json={**claim, "baggage_id": "301"}).status_code == 201
     assert [row["baggage_id"] for row in client.get("/claims", headers=passenger).json()] == [301]
 
 

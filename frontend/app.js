@@ -1189,9 +1189,13 @@ async function showPage(page) {
         // ----------------------------------------------------
 
         } else if (page === "claims") {
-            const rows = await api("/claims");
+            const [rows, baggage] = await Promise.all([api("/claims"), api("/baggage")]);
 
             if (request !== pageRequest) return;
+
+            const baggageLabels = new Map(baggage.map(item => [
+                item.id, `Бирка ${item.tag_no} · Билет ${item.ticket_no || "—"}`
+            ]));
 
             content.innerHTML = `
                 <div class="panel">
@@ -1200,12 +1204,12 @@ async function showPage(page) {
                     </div>
 
                     <form id="claim-form" class="toolbar">
-                        <input
-                            name="baggage_id"
-                            type="number"
-                            aria-label="ID багажа" placeholder="ID багажа"
-                            required
-                        >
+                        <select name="baggage_id" aria-label="Багаж" required ${baggage.length ? "" : "disabled"}>
+                            <option value="">${baggage.length ? "Выберите багаж" : "Нет багажа для претензии"}</option>
+                            ${baggage.map(item => `
+                                <option value="${item.id}">${escapeHtml(baggageLabels.get(item.id))}</option>
+                            `).join("")}
+                        </select>
 
                         <select name="claim_type" aria-label="Тип претензии">
                             <option value="LOST">Потерян</option>
@@ -1219,7 +1223,7 @@ async function showPage(page) {
                             required
                         >
 
-                        <button class="primary">
+                        <button class="primary" ${baggage.length ? "" : "disabled"}>
                             Создать претензию
                         </button>
                     </form>
@@ -1255,7 +1259,7 @@ async function showPage(page) {
                         rows.map((claim) => `
                             <tr>
                                 <td>${claim.id}</td>
-                                <td>${claim.baggage_id}</td>
+                                <td>${escapeHtml(baggageLabels.get(claim.baggage_id) ?? `№${claim.baggage_id}`)}</td>
                                 <td>${escapeHtml(statusLabel(claim.type))}</td>
                                 <td>${escapeHtml(claim.description)}</td>
                                 <td>${status(claim.status)}</td>
