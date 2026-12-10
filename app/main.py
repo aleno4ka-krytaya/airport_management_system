@@ -8,6 +8,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi.responses import StreamingResponse
 
+from reportlab.graphics.barcode.qr import QrCodeWidget
+from reportlab.graphics.shapes import Drawing
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4, A5, landscape
@@ -328,7 +330,7 @@ def book_ticket(data: TicketBooking, db: Session = Depends(get_db), user: User =
     db.commit()
     return {"id": ticket.id, "ticket_no": ticket.ticket_no}
 
-@app.get("/tickets/{ticket_id}/boarding-pass/pdf")
+@app.get("/tickets/{ticket_id}/boarding-pass/pdf", summary="Скачать посадочный талон с QR-кодом")
 def download_boarding_pass(ticket_id: int, db: Session = Depends(get_db), user: User = Depends(require_roles("PASSENGER"))):
     row = db.execute(
         select(Ticket, Passenger, Flight, BoardingPass, Airport.timezone)
@@ -380,10 +382,14 @@ def download_boarding_pass(ticket_id: int, db: Session = Depends(get_db), user: 
         ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.HexColor("#eef4fa"), colors.white]),
         ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#dceaf7")),
     ]))
+    qr_size = 34 * mm
+    qr = Drawing(qr_size, qr_size)
+    qr.hAlign = "CENTER"
+    qr.add(QrCodeWidget(boarding_pass.pass_code, barWidth=qr_size, barHeight=qr_size, barBorder=4))
     SimpleDocTemplate(
         buffer, pagesize=A5, leftMargin=12 * mm, rightMargin=12 * mm,
         topMargin=16 * mm, bottomMargin=12 * mm,
-    ).build([Paragraph("Посадочный талон", heading), details])
+    ).build([Paragraph("Посадочный талон", heading), details, Spacer(1, 5 * mm), qr])
     return Response(
         buffer.getvalue(), media_type="application/pdf",
         headers={
